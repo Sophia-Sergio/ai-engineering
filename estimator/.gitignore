@@ -1,25 +1,5 @@
-# Environment variables
-.env
-
-# Python
+.venv/
 __pycache__/
 *.pyc
-*.pyo
-*.egg-info/
-dist/
-build/
-
-# Virtual environments
-.venv/
-venv/
-
-# Testing / linting caches
-.pytest_cache/
-.ruff_cache/
-
-# OS files
+.env
 .DS_Store
-
-# IDEs
-.idea/
-.vscode/
