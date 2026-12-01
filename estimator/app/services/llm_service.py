@@ -1,12 +1,13 @@
 """LLM call for the CAG architecture: static examples travel in every prompt."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from anthropic import Anthropic
 
 from app.config import settings
 from app.context.examples import ESTIMATION_EXAMPLES
 from app.context.preprocessing import prepare_example
+from app.services.postprocessing import validate_estimation
 
 MAX_TOKENS = 2048
 
@@ -28,6 +29,9 @@ class EstimationResult:
     estimation: str
     model: str
     provider: str
+    input_tokens: int
+    output_tokens: int
+    issues: list[str] = field(default_factory=list)
 
 
 def build_system_prompt() -> str:
@@ -49,7 +53,10 @@ def generate_estimation(transcription: str) -> EstimationResult:
             f"Provider '{settings.llm_provider}' is not implemented yet"
         )
 
-    client = Anthropic(api_key=settings.anthropic_api_key)
+    client = Anthropic(
+        api_key=settings.anthropic_api_key,
+        max_retries=settings.llm_max_retries,
+    )
     response = client.messages.create(
         model=settings.anthropic_model,
         max_tokens=MAX_TOKENS,
@@ -61,4 +68,7 @@ def generate_estimation(transcription: str) -> EstimationResult:
         estimation=text,
         model=response.model,
         provider="anthropic",
+        input_tokens=response.usage.input_tokens,
+        output_tokens=response.usage.output_tokens,
+        issues=validate_estimation(text),
     )

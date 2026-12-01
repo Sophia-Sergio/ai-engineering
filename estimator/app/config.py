@@ -14,5 +14,8 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4o-mini"
     anthropic_model: str = "claude-haiku-4-5"
 
+    # Automatic retries (rate limits, 5xx, connection errors) done by the SDK.
+    llm_max_retries: int = 2
+
 
 settings = Settings()
