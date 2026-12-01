@@ -14,15 +14,18 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4o-mini"
     anthropic_model: str = "claude-haiku-4-5"
 
-    # Automatic retries (rate limits, 5xx, connection errors) done by the SDK.
-    llm_max_retries: int = 2
+    # Provider to rotate to when the primary one is rate limited or failing.
+    llm_fallback_provider: Literal["openai", "anthropic"] | None = None
+
+    # Per-request timeout and same-provider retries (with backoff) on timeouts.
+    llm_timeout_seconds: float = 30.0
+    llm_timeout_retries: int = 2
 
 
-    @property
-    def llm_model(self) -> str:
+    def llm_model_for(self, provider: str) -> str:
         """Model string in LiteLLM format: '<provider>/<model>'."""
         model = {"openai": self.openai_model, "anthropic": self.anthropic_model}
-        return f"{self.llm_provider}/{model[self.llm_provider]}"
+        return f"{provider}/{model[provider]}"
 
     def api_key_for(self, provider: str) -> str:
         return {"openai": self.openai_api_key, "anthropic": self.anthropic_api_key}[

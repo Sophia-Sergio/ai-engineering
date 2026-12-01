@@ -6,7 +6,7 @@ from litellm import RateLimitError
 from openai import APIError
 from pydantic import BaseModel, Field
 
-from app.services.llm_service import generate_estimation
+from app.services.llm_service import AllProvidersFailedError, generate_estimation
 
 router = APIRouter()
 
@@ -35,10 +35,14 @@ def estimate(request: EstimationRequest) -> EstimationResponse:
     """Generate a project estimation from a meeting transcription."""
     try:
         result = generate_estimation(request.transcription)
-    except RateLimitError as exc:
+    except AllProvidersFailedError as exc:
+        if all(isinstance(e, RateLimitError) for e in exc.errors):
+            raise HTTPException(
+                status_code=429,
+                detail="LLM provider rate limit reached, try again later.",
+            ) from exc
         raise HTTPException(
-            status_code=429,
-            detail="LLM provider rate limit reached, try again later.",
+            status_code=503, detail="All LLM providers are unavailable."
         ) from exc
     except APIError as exc:
         raise HTTPException(

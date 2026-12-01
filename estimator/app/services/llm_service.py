@@ -1,5 +1,6 @@
 """LLM call for the CAG architecture: static examples travel in every prompt."""
 
+import time
 from dataclasses import dataclass, field
 
 import litellm
@@ -10,6 +11,15 @@ from app.context.preprocessing import prepare_example
 from app.services.postprocessing import validate_estimation
 
 MAX_TOKENS = 2048
+BACKOFF_SECONDS = 1.0  # doubled after every timeout retry
+
+# Errors that mean "this provider is having problems": rotate to the next one.
+SERVER_ERRORS = (
+    litellm.InternalServerError,
+    litellm.ServiceUnavailableError,
+    litellm.BadGatewayError,
+    litellm.APIConnectionError,
+)
 
 SYSTEM_INSTRUCTIONS = """\
 Eres un estimador de software experto. Tu trabajo es generar estimaciones \
@@ -58,13 +68,24 @@ def build_user_message(transcription: str) -> str:
     return f"{RULES}\n## Transcripción de la reunión\n\n{transcription}"
 
 
-def generate_estimation(transcription: str) -> EstimationResult:
-    """Send the transcription to the configured LLM (via LiteLLM) and return its estimation."""
+class AllProvidersFailedError(Exception):
+    """Every configured provider failed with a rotatable error."""
+
+    def __init__(self, errors: list[Exception]):
+        self.errors = errors
+        super().__init__(
+            "All LLM providers failed: " + "; ".join(repr(e) for e in errors)
+        )
+
+
+def _call_provider(provider: str, transcription: str) -> EstimationResult:
+    """One attempt against one provider (no retries: the policy lives above)."""
     response = litellm.completion(
-        model=settings.llm_model,
-        api_key=settings.api_key_for(settings.llm_provider),
+        model=settings.llm_model_for(provider),
+        api_key=settings.api_key_for(provider),
         max_tokens=MAX_TOKENS,
-        num_retries=settings.llm_max_retries,
+        timeout=settings.llm_timeout_seconds,
+        num_retries=0,
         messages=[
             {"role": "system", "content": build_system_prompt()},
             {"role": "user", "content": build_user_message(transcription)},
@@ -74,8 +95,45 @@ def generate_estimation(transcription: str) -> EstimationResult:
     return EstimationResult(
         estimation=text,
         model=response.model,
-        provider=settings.llm_provider,
+        provider=provider,
         input_tokens=response.usage.prompt_tokens,
         output_tokens=response.usage.completion_tokens,
         issues=validate_estimation(text),
     )
+
+
+def generate_estimation(transcription: str) -> EstimationResult:
+    """Call the primary provider, rotating to the fallback one when it makes sense.
+
+    - Authentication (and any other non-transient) error: raised as is, since
+      trying again or rotating would not fix it.
+    - Rate limit (429): rotate to the next provider.
+    - Timeout: retry on the same provider with exponential backoff, then rotate.
+    - Server / connection error: rotate.
+    """
+    providers = [settings.llm_provider]
+    if settings.llm_fallback_provider and settings.llm_fallback_provider != providers[0]:
+        providers.append(settings.llm_fallback_provider)
+
+    errors: list[Exception] = []
+    for provider in providers:
+        retries_left = settings.llm_timeout_retries
+        backoff = BACKOFF_SECONDS
+        while True:
+            try:
+                return _call_provider(provider, transcription)
+            except litellm.Timeout as exc:  # before APIConnectionError: it is a subclass
+                if retries_left > 0:
+                    retries_left -= 1
+                    time.sleep(backoff)
+                    backoff *= 2
+                    continue
+                errors.append(exc)
+                break
+            except litellm.RateLimitError as exc:
+                errors.append(exc)
+                break
+            except SERVER_ERRORS as exc:
+                errors.append(exc)
+                break
+    raise AllProvidersFailedError(errors)
