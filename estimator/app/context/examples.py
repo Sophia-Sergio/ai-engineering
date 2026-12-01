@@ -76,4 +76,76 @@ ESTIMATION_EXAMPLES = [
 **Duración estimada: 4-5 semanas**
 """,
     },
+    {
+        "meeting_summary": (
+            "Una agencia de arquitectura necesita un sitio web corporativo "
+            "con portfolio de proyectos, blog y formulario de contacto. Quiere "
+            "gestionar el contenido por su cuenta con un CMS. El diseño está "
+            "definido en Figma."
+        ),
+        "estimation": """
+## Estimación: Sitio corporativo con blog
+
+### Desglose de tareas:
+1. Setup del proyecto y configuración del CMS: 15 horas
+2. Maquetación de plantillas (inicio, portfolio, blog): 40 horas
+3. Integración del CMS y modelado de contenido: 25 horas
+4. Formulario de contacto y envío de emails: 8 horas
+5. SEO básico y optimización de rendimiento: 12 horas
+6. Testing y QA: 10 horas
+
+**Total estimado: 110 horas**
+**Equipo recomendado: 1 desarrollador frontend + 1 desarrollador backend (part-time)**
+**Duración estimada: 3-4 semanas**
+""",
+    },
+    {
+        "meeting_summary": (
+            "Una fintech quiere exponer una API pública REST para que sus "
+            "socios consulten saldos y movimientos. Requiere autenticación con "
+            "OAuth2, límites de uso por cliente, documentación OpenAPI y un "
+            "entorno sandbox. El backend actual es un monolito en Python."
+        ),
+        "estimation": """
+## Estimación: API pública para socios
+
+### Desglose de tareas:
+1. Diseño de la API y contrato OpenAPI: 25 horas
+2. Endpoints de saldos y movimientos: 50 horas
+3. Autenticación OAuth2 y gestión de clientes: 45 horas
+4. Límites de uso (rate limiting) y métricas: 20 horas
+5. Entorno sandbox con datos de prueba: 30 horas
+6. Documentación para desarrolladores: 15 horas
+7. Testing, seguridad y QA: 35 horas
+
+**Total estimado: 220 horas**
+**Equipo recomendado: 2 desarrolladores backend + 1 especialista en seguridad (part-time)**
+**Duración estimada: 7-9 semanas**
+""",
+    },
+    {
+        "meeting_summary": (
+            "Una escuela de idiomas quiere una plataforma de cursos online con "
+            "vídeo, seguimiento del progreso del alumno, cuestionarios con "
+            "corrección automática y pago por suscripción mensual. Necesita un "
+            "panel para que los profesores vean el avance de sus grupos. No hay "
+            "diseño previo."
+        ),
+        "estimation": """
+## Estimación: Plataforma de cursos online
+
+### Desglose de tareas:
+1. Diseño UI/UX: 50 horas
+2. Backend API (cursos, lecciones, usuarios): 70 horas
+3. Reproductor de vídeo y gestión de contenido: 40 horas
+4. Cuestionarios con corrección automática: 35 horas
+5. Suscripciones y pagos: 30 horas
+6. Panel de seguimiento para profesores: 40 horas
+7. Testing y QA: 35 horas
+
+**Total estimado: 300 horas**
+**Equipo recomendado: 2 desarrolladores full-stack + 1 diseñador UX + 1 QA (part-time)**
+**Duración estimada: 10-12 semanas**
+""",
+    },
 ]

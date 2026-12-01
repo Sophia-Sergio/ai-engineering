@@ -19,8 +19,15 @@ un cliente.
 Usa como referencia las estimaciones previas que aparecen más abajo: \
 mantén su formato (desglose de tareas con horas, total, equipo recomendado y \
 duración estimada) y calibra las horas con proyectos de alcance similar. \
-Responde en el mismo idioma que la transcripción. Si falta información \
-importante, indica tus supuestos de forma explícita.
+Sigue las reglas que aparecen junto a la transcripción.
+"""
+
+# Specific rules go next to the transcription (end of the context), where the
+# model pays the most attention, instead of in the system prompt.
+RULES = """\
+Reglas:
+- Responde en el mismo idioma que la transcripción.
+- Si falta información importante, indica tus supuestos de forma explícita.
 """
 
 
@@ -46,6 +53,11 @@ def build_system_prompt() -> str:
     return f"{SYSTEM_INSTRUCTIONS}\n## Estimaciones previas de referencia\n\n{examples}"
 
 
+def build_user_message(transcription: str) -> str:
+    """Rules followed by the meeting transcription (the last thing the model reads)."""
+    return f"{RULES}\n## Transcripción de la reunión\n\n{transcription}"
+
+
 def generate_estimation(transcription: str) -> EstimationResult:
     """Send the transcription to the configured LLM and return its estimation."""
     if settings.llm_provider != "anthropic":
@@ -61,7 +73,7 @@ def generate_estimation(transcription: str) -> EstimationResult:
         model=settings.anthropic_model,
         max_tokens=MAX_TOKENS,
         system=build_system_prompt(),
-        messages=[{"role": "user", "content": transcription}],
+        messages=[{"role": "user", "content": build_user_message(transcription)}],
     )
     text = "".join(block.text for block in response.content if block.type == "text")
     return EstimationResult(
