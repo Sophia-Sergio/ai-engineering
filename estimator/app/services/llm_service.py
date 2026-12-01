@@ -6,6 +6,7 @@ from anthropic import Anthropic
 
 from app.config import settings
 from app.context.examples import ESTIMATION_EXAMPLES
+from app.context.preprocessing import prepare_example
 
 MAX_TOKENS = 2048
 
@@ -30,12 +31,13 @@ class EstimationResult:
 
 
 def build_system_prompt() -> str:
-    """System instructions plus the static examples (the CAG context)."""
+    """System instructions plus the cleaned static examples (the CAG context)."""
+    prepared = [prepare_example(ex) for ex in ESTIMATION_EXAMPLES]
     examples = "\n\n".join(
         f"### Ejemplo {i}\n\n"
         f"**Resumen de la reunión:**\n{ex['meeting_summary']}\n\n"
-        f"**Estimación:**\n{ex['estimation'].strip()}"
-        for i, ex in enumerate(ESTIMATION_EXAMPLES, start=1)
+        f"**Estimación:**\n{ex['estimation']}"
+        for i, ex in enumerate(prepared, start=1)
     )
     return f"{SYSTEM_INSTRUCTIONS}\n## Estimaciones previas de referencia\n\n{examples}"
 
