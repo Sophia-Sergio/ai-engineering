@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 
-from anthropic import Anthropic
+import litellm
 
 from app.config import settings
 from app.context.examples import ESTIMATION_EXAMPLES
@@ -59,28 +59,23 @@ def build_user_message(transcription: str) -> str:
 
 
 def generate_estimation(transcription: str) -> EstimationResult:
-    """Send the transcription to the configured LLM and return its estimation."""
-    if settings.llm_provider != "anthropic":
-        raise NotImplementedError(
-            f"Provider '{settings.llm_provider}' is not implemented yet"
-        )
-
-    client = Anthropic(
-        api_key=settings.anthropic_api_key,
-        max_retries=settings.llm_max_retries,
-    )
-    response = client.messages.create(
-        model=settings.anthropic_model,
+    """Send the transcription to the configured LLM (via LiteLLM) and return its estimation."""
+    response = litellm.completion(
+        model=settings.llm_model,
+        api_key=settings.api_key_for(settings.llm_provider),
         max_tokens=MAX_TOKENS,
-        system=build_system_prompt(),
-        messages=[{"role": "user", "content": build_user_message(transcription)}],
+        num_retries=settings.llm_max_retries,
+        messages=[
+            {"role": "system", "content": build_system_prompt()},
+            {"role": "user", "content": build_user_message(transcription)},
+        ],
     )
-    text = "".join(block.text for block in response.content if block.type == "text")
+    text = response.choices[0].message.content or ""
     return EstimationResult(
         estimation=text,
         model=response.model,
-        provider="anthropic",
-        input_tokens=response.usage.input_tokens,
-        output_tokens=response.usage.output_tokens,
+        provider=settings.llm_provider,
+        input_tokens=response.usage.prompt_tokens,
+        output_tokens=response.usage.completion_tokens,
         issues=validate_estimation(text),
     )

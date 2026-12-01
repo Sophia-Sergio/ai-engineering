@@ -1,7 +1,9 @@
 """Estimation endpoint: receives a meeting transcription and returns an estimation."""
 
-from anthropic import APIError, RateLimitError
 from fastapi import APIRouter, HTTPException
+# LiteLLM maps every provider's errors onto OpenAI-style exceptions.
+from litellm import RateLimitError
+from openai import APIError
 from pydantic import BaseModel, Field
 
 from app.services.llm_service import generate_estimation
@@ -33,8 +35,6 @@ def estimate(request: EstimationRequest) -> EstimationResponse:
     """Generate a project estimation from a meeting transcription."""
     try:
         result = generate_estimation(request.transcription)
-    except NotImplementedError as exc:
-        raise HTTPException(status_code=501, detail=str(exc)) from exc
     except RateLimitError as exc:
         raise HTTPException(
             status_code=429,

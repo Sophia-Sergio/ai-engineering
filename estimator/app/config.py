@@ -18,4 +18,16 @@ class Settings(BaseSettings):
     llm_max_retries: int = 2
 
 
+    @property
+    def llm_model(self) -> str:
+        """Model string in LiteLLM format: '<provider>/<model>'."""
+        model = {"openai": self.openai_model, "anthropic": self.anthropic_model}
+        return f"{self.llm_provider}/{model[self.llm_provider]}"
+
+    def api_key_for(self, provider: str) -> str:
+        return {"openai": self.openai_api_key, "anthropic": self.anthropic_api_key}[
+            provider
+        ]
+
+
 settings = Settings()
