@@ -23,6 +23,20 @@ the metrics of the last call (model, input and output tokens, response time).
 Start it from the folder that contains `.env`: API keys are read from there and are
 never in the code.
 
+## Response cache
+
+Identical requests are answered from an exact-match cache instead of calling the LLM again.
+The key is a hash of the transcription, the model and the system prompt (which contains
+the CAG examples), so changing the examples invalidates old entries. Entries expire after
+24 hours. Truncated answers and answers with validation issues are never stored.
+
+- Without configuration the cache lives in memory (one process, lost on restart).
+- Set `REDIS_URL` (for example `redis://localhost:6379/0`) to share it across workers
+  and restarts. If Redis is down, requests still work and are simply not cached.
+- `CACHE_ENABLED=false` turns it off; `CACHE_TTL_SECONDS` changes the expiry.
+
+The API response has a `cache_hit` field, and the chat sidebar shows hit or miss.
+
 ## Tests
 
 ```bash

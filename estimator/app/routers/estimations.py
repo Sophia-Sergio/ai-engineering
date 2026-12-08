@@ -24,6 +24,10 @@ class EstimationResponse(BaseModel):
     provider: str = Field(description="Proveedor del LLM (openai o anthropic).")
     input_tokens: int = Field(description="Tokens de entrada consumidos.")
     output_tokens: int = Field(description="Tokens de salida generados.")
+    cache_hit: bool = Field(
+        default=False,
+        description="True si la estimación salió de la caché y no se llamó al LLM.",
+    )
     issues: list[str] = Field(
         default_factory=list,
         description="Incoherencias detectadas en la estimación; vacío si es coherente.",
@@ -55,4 +59,5 @@ def estimate(request: EstimationRequest) -> EstimationResponse:
         input_tokens=result.input_tokens,
         output_tokens=result.output_tokens,
         issues=result.issues,
+        cache_hit=result.cache_hit,
     )

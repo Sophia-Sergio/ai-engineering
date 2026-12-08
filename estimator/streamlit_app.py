@@ -61,6 +61,7 @@ if transcription := st.chat_input("Pega aquí la transcripción de la reunión")
             "input_tokens": stream.input_tokens,
             "output_tokens": stream.output_tokens,
             "seconds": elapsed,
+            "cache_hit": stream.cache_hit,
         }
 
 # The sidebar is drawn last so it already shows the metrics of the call above.
@@ -78,6 +79,7 @@ with st.sidebar:
         col_in.metric("Tokens de entrada", call["input_tokens"])
         col_out.metric("Tokens de salida", call["output_tokens"])
         st.metric("Tiempo de respuesta", f"{call['seconds']:.1f} s")
+        st.write("**Caché:** " + ("acierto, no se llamó al LLM" if call["cache_hit"] else "fallo, se llamó al LLM"))
 
     with st.expander("System prompt activo (solo lectura)"):
         st.code(llm_service.SYSTEM_INSTRUCTIONS, language="markdown")

@@ -15,7 +15,7 @@ TEXT = "Total: 10 horas"
 def ok_response(model: str) -> SimpleNamespace:
     return SimpleNamespace(
         model=model,
-        choices=[SimpleNamespace(message=SimpleNamespace(content=TEXT))],
+        choices=[SimpleNamespace(message=SimpleNamespace(content=TEXT), finish_reason="stop")],
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
     )
 

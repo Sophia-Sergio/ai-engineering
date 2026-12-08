@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 30.0
     llm_timeout_retries: int = 2
 
+    # Exact-match response cache. Redis when REDIS_URL is set, in memory otherwise.
+    cache_enabled: bool = True
+    cache_ttl_seconds: int = 86400  # 24 hours
+    redis_url: str | None = None
 
     def llm_model_for(self, provider: str) -> str:
         """Model string in LiteLLM format: '<provider>/<model>'."""

@@ -11,6 +11,7 @@ import litellm
 from app.config import settings
 from app.context.examples import ESTIMATION_EXAMPLES
 from app.context.preprocessing import prepare_example
+from app.services.cache import cache_key, get_cache, safe_get, safe_set
 from app.services.postprocessing import validate_estimation
 
 T = TypeVar("T")
@@ -54,6 +55,8 @@ class EstimationResult:
     input_tokens: int
     output_tokens: int
     issues: list[str] = field(default_factory=list)
+    finish_reason: str | None = None
+    cache_hit: bool = False
 
 
 def prepared_examples() -> list[dict]:
@@ -109,6 +112,7 @@ def _call_provider(provider: str, transcription: str) -> EstimationResult:
         input_tokens=response.usage.prompt_tokens,
         output_tokens=response.usage.completion_tokens,
         issues=validate_estimation(text),
+        finish_reason=response.choices[0].finish_reason,
     )
 
 
@@ -149,9 +153,49 @@ def _run_with_fallback(attempt: Callable[[str], T]) -> T:
     raise AllProvidersFailedError(errors)
 
 
+def _cache_lookup(transcription: str) -> tuple[str, dict | None]:
+    """The cache key for this transcription and what is stored under it, if anything.
+
+    The key uses the primary provider's model: a cached answer is reused even if it
+    was originally produced by the fallback provider.
+    """
+    key = cache_key(
+        transcription,
+        settings.llm_model_for(settings.llm_provider),
+        build_system_prompt(),
+    )
+    return key, safe_get(get_cache(), key)
+
+
+def _cacheable(issues: list[str], finish_reason: str | None) -> bool:
+    """Only complete, coherent answers are worth reusing."""
+    return not issues and finish_reason != "length"
+
+
+def _store(key: str, text: str, provider: str, model: str) -> None:
+    safe_set(get_cache(), key, {"estimation": text, "provider": provider, "model": model})
+
+
 def generate_estimation(transcription: str) -> EstimationResult:
-    """Call the primary provider, rotating to the fallback one when it makes sense."""
-    return _run_with_fallback(lambda provider: _call_provider(provider, transcription))
+    """Return the cached estimation if there is one, otherwise ask the LLM.
+
+    The LLM call goes to the primary provider, rotating to the fallback one when
+    it makes sense. A cache hit costs no tokens.
+    """
+    key, cached = _cache_lookup(transcription)
+    if cached:
+        return EstimationResult(
+            estimation=cached["estimation"],
+            model=cached["model"],
+            provider=cached["provider"],
+            input_tokens=0,
+            output_tokens=0,
+            cache_hit=True,
+        )
+    result = _run_with_fallback(lambda provider: _call_provider(provider, transcription))
+    if _cacheable(result.issues, result.finish_reason):
+        _store(key, result.estimation, result.provider, result.model)
+    return result
 
 
 class EstimationStream:
@@ -167,6 +211,9 @@ class EstimationStream:
         self.input_tokens = 0
         self.output_tokens = 0
         self.finish_reason: str | None = None
+        self.cache_hit = False
+        self.text = ""  # the whole answer, available once the iteration has finished
+        self.on_complete: Callable[["EstimationStream"], None] | None = None
         self._first_chunk = first_chunk
         self._chunks = chunks
 
@@ -176,6 +223,7 @@ class EstimationStream:
         return self.finish_reason == "length"
 
     def __iter__(self) -> Iterator[str]:
+        parts: list[str] = []
         for chunk in itertools.chain([self._first_chunk], self._chunks):
             usage = getattr(chunk, "usage", None)
             if usage:
@@ -187,7 +235,29 @@ class EstimationStream:
             if choice.finish_reason:
                 self.finish_reason = choice.finish_reason
             if choice.delta.content:
+                parts.append(choice.delta.content)
                 yield choice.delta.content
+        self.text = "".join(parts)
+        if self.on_complete:  # only reached if the stream was read to the end
+            self.on_complete(self)
+
+
+class CachedStream:
+    """Same interface as EstimationStream, served from the cache: no LLM call."""
+
+    input_tokens = 0
+    output_tokens = 0
+    finish_reason = "stop"
+    truncated = False
+    cache_hit = True
+
+    def __init__(self, cached: dict):
+        self.provider = cached["provider"]
+        self.model = cached["model"]
+        self.text = cached["estimation"]
+
+    def __iter__(self) -> Iterator[str]:
+        yield self.text
 
 
 def _open_stream(provider: str, transcription: str) -> EstimationStream:
@@ -215,6 +285,19 @@ def stream_estimation(transcription: str) -> EstimationStream:
     """Like generate_estimation, but returns a stream of text chunks.
 
     The fallback policy only applies until the first chunk arrives. Once text
-    has reached the user, a failure in the middle of the stream is raised.
+    has reached the user, a failure in the middle of the stream is raised. A cache
+    hit comes back as a stream with the whole answer in one piece; a miss is
+    stored once the stream has been read to the end.
     """
-    return _run_with_fallback(lambda provider: _open_stream(provider, transcription))
+    key, cached = _cache_lookup(transcription)
+    if cached:
+        return CachedStream(cached)
+
+    stream = _run_with_fallback(lambda provider: _open_stream(provider, transcription))
+
+    def store_when_complete(done: EstimationStream) -> None:
+        if _cacheable(validate_estimation(done.text), done.finish_reason):
+            _store(key, done.text, done.provider, done.model)
+
+    stream.on_complete = store_when_complete
+    return stream
