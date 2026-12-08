@@ -23,6 +23,24 @@ the metrics of the last call (model, input and output tokens, response time).
 Start it from the folder that contains `.env`: API keys are read from there and are
 never in the code.
 
+## Streaming endpoint (SSE)
+
+`POST /api/v1/estimate/stream` takes the same body as `/estimate` and answers with
+Server-Sent Events, for clients other than Streamlit:
+
+```bash
+curl -N -X POST localhost:8000/api/v1/estimate/stream \
+  -H 'content-type: application/json' -d '{"transcription": "..."}'
+```
+
+- Unnamed events carry a text chunk (`data` is a JSON string).
+- `event: meta` arrives once at the end: provider, model, tokens, `finish_reason`,
+  `truncated`, `cache_hit`, `issues`.
+- `event: error` arrives if the stream breaks after text was already sent.
+- A failure before the first chunk, after the provider fallback, is a normal HTTP
+  error (429, 503 or 502), because the stream is opened before the response starts.
+- A cache hit sends the whole answer as one chunk, followed by `meta`.
+
 ## Response cache
 
 Identical requests are answered from an exact-match cache instead of calling the LLM again.
