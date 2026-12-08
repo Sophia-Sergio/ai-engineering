@@ -37,6 +37,20 @@ the CAG examples), so changing the examples invalidates old entries. Entries exp
 
 The API response has a `cache_hit` field, and the chat sidebar shows hit or miss.
 
+## Logging
+
+Logs are structured (structlog): each event is a record with fields. Console output in
+development, JSON when `ENV=production`; `LOG_LEVEL` sets the minimum level.
+
+Every request gets an id (taken from a valid `X-Request-ID` header or generated), bound to
+all its logs and returned in the `X-Request-ID` response header. Events per LLM call:
+`llm_call_started`, `llm_call_completed` (provider, model, tokens, `cost_usd`, `latency_ms`,
+`finish_reason`, `cache_hit`, `fallback_used`, `stream`), `llm_call_failed` (error type and the
+action taken: retry, rotate, raise or give_up), `all_providers_failed`, plus `cache_lookup`,
+`cache_stored`, `cache_skipped` and `request_completed`.
+
+The transcription text is never logged, only its length.
+
 ## Tests
 
 ```bash

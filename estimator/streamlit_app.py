@@ -10,10 +10,16 @@ examples, the provider choice and the fallback policy are the ones configured in
 
 import time
 
+import uuid
+
 import streamlit as st
+import structlog
 
 from app.config import settings
+from app.logging_config import configure_logging
 from app.services import llm_service
+
+configure_logging()
 
 st.set_page_config(page_title="Estimador CAG", page_icon="💬", layout="wide")
 st.title("Estimador de software")
@@ -34,6 +40,10 @@ if transcription := st.chat_input("Pega aquí la transcripción de la reunión")
     st.session_state.messages.append({"role": "user", "content": transcription})
     with st.chat_message("user"):
         st.markdown(transcription)
+
+    # One id per chat message, so all the log lines of one estimation can be grouped.
+    structlog.contextvars.clear_contextvars()
+    structlog.contextvars.bind_contextvars(request_id=uuid.uuid4().hex[:12], source="streamlit")
 
     with st.chat_message("assistant"):
         started = time.perf_counter()

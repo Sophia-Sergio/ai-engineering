@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 30.0
     llm_timeout_retries: int = 2
 
+    # Logging: readable console in development, JSON when ENV=production.
+    env: str = "development"
+    log_level: str = "INFO"
+
     # Exact-match response cache. Redis when REDIS_URL is set, in memory otherwise.
     cache_enabled: bool = True
     cache_ttl_seconds: int = 86400  # 24 hours

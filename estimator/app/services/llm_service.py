@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TypeVar
 
 import litellm
+import structlog
 
 from app.config import settings
 from app.context.examples import ESTIMATION_EXAMPLES
@@ -15,6 +16,8 @@ from app.services.cache import cache_key, get_cache, safe_get, safe_set
 from app.services.postprocessing import validate_estimation
 
 T = TypeVar("T")
+
+logger = structlog.get_logger()
 
 MAX_TOKENS = 2048
 BACKOFF_SECONDS = 1.0  # doubled after every timeout retry
@@ -91,8 +94,59 @@ class AllProvidersFailedError(Exception):
         )
 
 
+def _cost_usd(provider: str, tokens_in: int, tokens_out: int) -> float | None:
+    """Estimated cost of a call from LiteLLM's price table (None if the model is unknown)."""
+    try:
+        prompt_cost, completion_cost = litellm.cost_per_token(
+            model=settings.llm_model_for(provider),
+            prompt_tokens=tokens_in,
+            completion_tokens=tokens_out,
+        )
+    except Exception:
+        return None
+    return round(prompt_cost + completion_cost, 6)
+
+
+def _ms(since: float) -> float:
+    return round((time.perf_counter() - since) * 1000, 1)
+
+
+def _log_completed(
+    provider: str,
+    model: str,
+    started: float,
+    tokens_in: int,
+    tokens_out: int,
+    finish_reason: str | None,
+    stream: bool,
+    **extra,
+) -> None:
+    logger.info(
+        "llm_call_completed",
+        provider=provider,
+        model=model,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+        cost_usd=_cost_usd(provider, tokens_in, tokens_out),
+        latency_ms=_ms(started),
+        finish_reason=finish_reason,
+        cache_hit=False,
+        fallback_used=provider != settings.llm_provider,
+        stream=stream,
+        **extra,
+    )
+
+
 def _call_provider(provider: str, transcription: str) -> EstimationResult:
     """One attempt against one provider (no retries: the policy lives above)."""
+    logger.info(
+        "llm_call_started",
+        provider=provider,
+        model=settings.llm_model_for(provider),
+        stream=False,
+        transcription_chars=len(transcription),
+    )
+    started = time.perf_counter()
     response = litellm.completion(
         model=settings.llm_model_for(provider),
         api_key=settings.api_key_for(provider),
@@ -105,7 +159,7 @@ def _call_provider(provider: str, transcription: str) -> EstimationResult:
         ],
     )
     text = response.choices[0].message.content or ""
-    return EstimationResult(
+    result = EstimationResult(
         estimation=text,
         model=response.model,
         provider=provider,
@@ -114,6 +168,17 @@ def _call_provider(provider: str, transcription: str) -> EstimationResult:
         issues=validate_estimation(text),
         finish_reason=response.choices[0].finish_reason,
     )
+    _log_completed(
+        provider,
+        result.model,
+        started,
+        result.input_tokens,
+        result.output_tokens,
+        result.finish_reason,
+        stream=False,
+        issues=len(result.issues),
+    )
+    return result
 
 
 def _run_with_fallback(attempt: Callable[[str], T]) -> T:
@@ -124,32 +189,63 @@ def _run_with_fallback(attempt: Callable[[str], T]) -> T:
     - Rate limit (429): rotate to the next provider.
     - Timeout: retry on the same provider with exponential backoff, then rotate.
     - Server / connection error: rotate.
+
+    Every failure is logged with the action taken (retry, rotate or raise).
     """
     providers = [settings.llm_provider]
     if settings.llm_fallback_provider and settings.llm_fallback_provider != providers[0]:
         providers.append(settings.llm_fallback_provider)
 
     errors: list[Exception] = []
-    for provider in providers:
+    for index, provider in enumerate(providers):
+        next_provider = providers[index + 1] if index + 1 < len(providers) else None
         retries_left = settings.llm_timeout_retries
         backoff = BACKOFF_SECONDS
+        attempt_number = 0
         while True:
+            attempt_number += 1
+            started = time.perf_counter()
+
+            def failed(exc: Exception, action: str, level: str = "warning", **extra) -> None:
+                getattr(logger, level)(
+                    "llm_call_failed",
+                    provider=provider,
+                    error_type=type(exc).__name__,
+                    error_msg=str(exc)[:300],
+                    latency_ms=_ms(started),
+                    attempt=attempt_number,
+                    action=action,
+                    **extra,
+                )
+
             try:
                 return attempt(provider)
             except litellm.Timeout as exc:  # before APIConnectionError: it is a subclass
                 if retries_left > 0:
+                    failed(exc, "retry", wait_s=backoff)
                     retries_left -= 1
                     time.sleep(backoff)
                     backoff *= 2
                     continue
+                failed(exc, "rotate" if next_provider else "give_up", next_provider=next_provider)
                 errors.append(exc)
                 break
             except litellm.RateLimitError as exc:
+                failed(exc, "rotate" if next_provider else "give_up", next_provider=next_provider)
                 errors.append(exc)
                 break
             except SERVER_ERRORS as exc:
+                failed(exc, "rotate" if next_provider else "give_up", next_provider=next_provider)
                 errors.append(exc)
                 break
+            except Exception as exc:  # not transient: raised as is
+                failed(exc, "raise", level="error")
+                raise
+    logger.error(
+        "all_providers_failed",
+        providers=providers,
+        error_types=[type(e).__name__ for e in errors],
+    )
     raise AllProvidersFailedError(errors)
 
 
@@ -164,7 +260,10 @@ def _cache_lookup(transcription: str) -> tuple[str, dict | None]:
         settings.llm_model_for(settings.llm_provider),
         build_system_prompt(),
     )
-    return key, safe_get(get_cache(), key)
+    cached = safe_get(get_cache(), key)
+    if settings.cache_enabled:
+        logger.info("cache_lookup", hit=cached is not None, key=key[:16])
+    return key, cached
 
 
 def _cacheable(issues: list[str], finish_reason: str | None) -> bool:
@@ -173,7 +272,40 @@ def _cacheable(issues: list[str], finish_reason: str | None) -> bool:
 
 
 def _store(key: str, text: str, provider: str, model: str) -> None:
-    safe_set(get_cache(), key, {"estimation": text, "provider": provider, "model": model})
+    cache = get_cache()
+    if cache is None:
+        return
+    safe_set(cache, key, {"estimation": text, "provider": provider, "model": model})
+    logger.info("cache_stored", key=key[:16], ttl_seconds=settings.cache_ttl_seconds)
+
+
+def _store_if_cacheable(
+    key: str, text: str, provider: str, model: str, issues: list[str], finish_reason: str | None
+) -> None:
+    if _cacheable(issues, finish_reason):
+        _store(key, text, provider, model)
+    elif get_cache() is not None:
+        logger.info(
+            "cache_skipped",
+            reason="truncated" if finish_reason == "length" else "issues",
+            issues=len(issues),
+        )
+
+
+def _log_cache_hit(cached: dict, started: float, stream: bool) -> None:
+    logger.info(
+        "llm_call_completed",
+        provider=cached["provider"],
+        model=cached["model"],
+        tokens_in=0,
+        tokens_out=0,
+        cost_usd=0.0,
+        latency_ms=_ms(started),
+        finish_reason="stop",
+        cache_hit=True,
+        fallback_used=False,
+        stream=stream,
+    )
 
 
 def generate_estimation(transcription: str) -> EstimationResult:
@@ -182,8 +314,10 @@ def generate_estimation(transcription: str) -> EstimationResult:
     The LLM call goes to the primary provider, rotating to the fallback one when
     it makes sense. A cache hit costs no tokens.
     """
+    started = time.perf_counter()
     key, cached = _cache_lookup(transcription)
     if cached:
+        _log_cache_hit(cached, started, stream=False)
         return EstimationResult(
             estimation=cached["estimation"],
             model=cached["model"],
@@ -193,8 +327,9 @@ def generate_estimation(transcription: str) -> EstimationResult:
             cache_hit=True,
         )
     result = _run_with_fallback(lambda provider: _call_provider(provider, transcription))
-    if _cacheable(result.issues, result.finish_reason):
-        _store(key, result.estimation, result.provider, result.model)
+    _store_if_cacheable(
+        key, result.estimation, result.provider, result.model, result.issues, result.finish_reason
+    )
     return result
 
 
@@ -205,7 +340,10 @@ class EstimationStream:
     and `finish_reason` are filled in once the iteration has finished.
     """
 
-    def __init__(self, provider: str, model: str, first_chunk, chunks):
+    def __init__(
+        self, provider: str, model: str, first_chunk, chunks, started: float | None = None,
+        first_chunk_ms: float | None = None,
+    ):
         self.provider = provider
         self.model = model
         self.input_tokens = 0
@@ -216,6 +354,8 @@ class EstimationStream:
         self.on_complete: Callable[["EstimationStream"], None] | None = None
         self._first_chunk = first_chunk
         self._chunks = chunks
+        self._started = started if started is not None else time.perf_counter()
+        self._first_chunk_ms = first_chunk_ms
 
     @property
     def truncated(self) -> bool:
@@ -238,6 +378,16 @@ class EstimationStream:
                 parts.append(choice.delta.content)
                 yield choice.delta.content
         self.text = "".join(parts)
+        _log_completed(
+            self.provider,
+            self.model,
+            self._started,
+            self.input_tokens,
+            self.output_tokens,
+            self.finish_reason,
+            stream=True,
+            first_chunk_ms=self._first_chunk_ms,
+        )
         if self.on_complete:  # only reached if the stream was read to the end
             self.on_complete(self)
 
@@ -263,6 +413,14 @@ class CachedStream:
 def _open_stream(provider: str, transcription: str) -> EstimationStream:
     """Open a streaming call and wait for its first chunk, so connection, auth and
     rate limit errors surface here, where the fallback policy can still react."""
+    logger.info(
+        "llm_call_started",
+        provider=provider,
+        model=settings.llm_model_for(provider),
+        stream=True,
+        transcription_chars=len(transcription),
+    )
+    started = time.perf_counter()
     response = litellm.completion(
         model=settings.llm_model_for(provider),
         api_key=settings.api_key_for(provider),
@@ -278,7 +436,9 @@ def _open_stream(provider: str, transcription: str) -> EstimationStream:
     )
     chunks = iter(response)
     first = next(chunks)
-    return EstimationStream(provider, first.model, first, chunks)
+    return EstimationStream(
+        provider, first.model, first, chunks, started=started, first_chunk_ms=_ms(started)
+    )
 
 
 def stream_estimation(transcription: str) -> EstimationStream:
@@ -289,15 +449,19 @@ def stream_estimation(transcription: str) -> EstimationStream:
     hit comes back as a stream with the whole answer in one piece; a miss is
     stored once the stream has been read to the end.
     """
+    started = time.perf_counter()
     key, cached = _cache_lookup(transcription)
     if cached:
+        _log_cache_hit(cached, started, stream=True)
         return CachedStream(cached)
 
     stream = _run_with_fallback(lambda provider: _open_stream(provider, transcription))
 
     def store_when_complete(done: EstimationStream) -> None:
-        if _cacheable(validate_estimation(done.text), done.finish_reason):
-            _store(key, done.text, done.provider, done.model)
+        _store_if_cacheable(
+            key, done.text, done.provider, done.model,
+            validate_estimation(done.text), done.finish_reason,
+        )
 
     stream.on_complete = store_when_complete
     return stream
