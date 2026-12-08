@@ -1,7 +1,10 @@
 """LLM call for the CAG architecture: static examples travel in every prompt."""
 
+import itertools
 import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from typing import TypeVar
 
 import litellm
 
@@ -9,6 +12,8 @@ from app.config import settings
 from app.context.examples import ESTIMATION_EXAMPLES
 from app.context.preprocessing import prepare_example
 from app.services.postprocessing import validate_estimation
+
+T = TypeVar("T")
 
 MAX_TOKENS = 2048
 BACKOFF_SECONDS = 1.0  # doubled after every timeout retry
@@ -51,9 +56,14 @@ class EstimationResult:
     issues: list[str] = field(default_factory=list)
 
 
+def prepared_examples() -> list[dict]:
+    """The static CAG examples after preprocessing, as they reach the prompt."""
+    return [prepare_example(ex) for ex in ESTIMATION_EXAMPLES]
+
+
 def build_system_prompt() -> str:
     """System instructions plus the cleaned static examples (the CAG context)."""
-    prepared = [prepare_example(ex) for ex in ESTIMATION_EXAMPLES]
+    prepared = prepared_examples()
     examples = "\n\n".join(
         f"### Ejemplo {i}\n\n"
         f"**Resumen de la reunión:**\n{ex['meeting_summary']}\n\n"
@@ -102,8 +112,8 @@ def _call_provider(provider: str, transcription: str) -> EstimationResult:
     )
 
 
-def generate_estimation(transcription: str) -> EstimationResult:
-    """Call the primary provider, rotating to the fallback one when it makes sense.
+def _run_with_fallback(attempt: Callable[[str], T]) -> T:
+    """Run `attempt(provider)` over the provider list applying the error policy.
 
     - Authentication (and any other non-transient) error: raised as is, since
       trying again or rotating would not fix it.
@@ -121,7 +131,7 @@ def generate_estimation(transcription: str) -> EstimationResult:
         backoff = BACKOFF_SECONDS
         while True:
             try:
-                return _call_provider(provider, transcription)
+                return attempt(provider)
             except litellm.Timeout as exc:  # before APIConnectionError: it is a subclass
                 if retries_left > 0:
                     retries_left -= 1
@@ -137,3 +147,74 @@ def generate_estimation(transcription: str) -> EstimationResult:
                 errors.append(exc)
                 break
     raise AllProvidersFailedError(errors)
+
+
+def generate_estimation(transcription: str) -> EstimationResult:
+    """Call the primary provider, rotating to the fallback one when it makes sense."""
+    return _run_with_fallback(lambda provider: _call_provider(provider, transcription))
+
+
+class EstimationStream:
+    """Estimation being generated: iterate it to receive the text chunk by chunk.
+
+    `provider` and `model` are known as soon as the stream opens. Token counts
+    and `finish_reason` are filled in once the iteration has finished.
+    """
+
+    def __init__(self, provider: str, model: str, first_chunk, chunks):
+        self.provider = provider
+        self.model = model
+        self.input_tokens = 0
+        self.output_tokens = 0
+        self.finish_reason: str | None = None
+        self._first_chunk = first_chunk
+        self._chunks = chunks
+
+    @property
+    def truncated(self) -> bool:
+        """True when the model stopped because it hit the output token limit."""
+        return self.finish_reason == "length"
+
+    def __iter__(self) -> Iterator[str]:
+        for chunk in itertools.chain([self._first_chunk], self._chunks):
+            usage = getattr(chunk, "usage", None)
+            if usage:
+                self.input_tokens = usage.prompt_tokens
+                self.output_tokens = usage.completion_tokens
+            if not chunk.choices:  # final usage-only chunk
+                continue
+            choice = chunk.choices[0]
+            if choice.finish_reason:
+                self.finish_reason = choice.finish_reason
+            if choice.delta.content:
+                yield choice.delta.content
+
+
+def _open_stream(provider: str, transcription: str) -> EstimationStream:
+    """Open a streaming call and wait for its first chunk, so connection, auth and
+    rate limit errors surface here, where the fallback policy can still react."""
+    response = litellm.completion(
+        model=settings.llm_model_for(provider),
+        api_key=settings.api_key_for(provider),
+        max_tokens=MAX_TOKENS,
+        timeout=settings.llm_timeout_seconds,
+        num_retries=0,
+        stream=True,
+        stream_options={"include_usage": True},
+        messages=[
+            {"role": "system", "content": build_system_prompt()},
+            {"role": "user", "content": build_user_message(transcription)},
+        ],
+    )
+    chunks = iter(response)
+    first = next(chunks)
+    return EstimationStream(provider, first.model, first, chunks)
+
+
+def stream_estimation(transcription: str) -> EstimationStream:
+    """Like generate_estimation, but returns a stream of text chunks.
+
+    The fallback policy only applies until the first chunk arrives. Once text
+    has reached the user, a failure in the middle of the stream is raised.
+    """
+    return _run_with_fallback(lambda provider: _open_stream(provider, transcription))
