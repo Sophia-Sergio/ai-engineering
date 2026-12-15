@@ -47,6 +47,10 @@ RULES = """\
 Reglas:
 - Responde en el mismo idioma que la transcripción.
 - Si falta información importante, indica tus supuestos de forma explícita.
+- Usa exactamente este formato, igual que en las estimaciones de referencia: \
+tareas numeradas como `1. Nombre: N horas`, y después tres líneas \
+`**Total estimado: N horas**`, `**Equipo recomendado: ...**` y \
+`**Duración estimada: ...**`. El total debe ser la suma de las tareas.
 """
 
 

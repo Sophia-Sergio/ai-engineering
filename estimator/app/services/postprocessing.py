@@ -6,15 +6,25 @@ keeps the format the prompt asks for and that its numbers are coherent.
 
 import re
 
-_TASK = re.compile(r"^\s*\d+\.\s+(?P<name>.+?):\s*(?P<hours>\d+)\s*horas?\b", re.MULTILINE)
-_TOTAL = re.compile(r"Total estimado:\s*(?P<hours>\d+)\s*horas?", re.IGNORECASE)
-_TEAM = re.compile(r"Equipo recomendado:", re.IGNORECASE)
-_DURATION = re.compile(r"Duraci[oó]n estimada:", re.IGNORECASE)
+_TASK = re.compile(r"^\s*\d+\.\s+(?P<name>.+?):\s*(?P<hours>\d+)\s*(?:horas?|h)\b", re.MULTILINE)
+_TOTAL = re.compile(r"Total estimado:?\s*(?P<hours>\d+)\s*(?:horas?|h)\b", re.IGNORECASE)
+_TEAM = re.compile(r"Equipo recomendado", re.IGNORECASE)
+_DURATION = re.compile(r"Duraci[oó]n estimada", re.IGNORECASE)
+
+# Markdown emphasis and heading marks. The model alternates between
+# `**Total estimado: 385 horas**` and `## Equipo recomendado`; both are valid.
+_MARKDOWN = re.compile(r"[*_`]+|^\s*#+\s*", re.MULTILINE)
+
+
+def _plain(text: str) -> str:
+    """The text without Markdown marks, so the checks look at the content only."""
+    return _MARKDOWN.sub("", text)
 
 
 def validate_estimation(text: str) -> list[str]:
     """Return the problems found in an estimation; an empty list means it is coherent."""
     issues: list[str] = []
+    text = _plain(text)
 
     tasks = [(m["name"].strip(), int(m["hours"])) for m in _TASK.finditer(text)]
     if not tasks:
