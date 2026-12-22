@@ -76,3 +76,18 @@ def test_all_providers_failing_raises_with_every_error(monkeypatch):
     with pytest.raises(AllProvidersFailedError) as exc:
         generate()
     assert len(exc.value.errors) == 2
+
+
+@pytest.mark.parametrize("error", [litellm.AuthenticationError, litellm.RateLimitError])
+def test_an_unwrapped_provider_error_has_no_cycle_in_its_chain(monkeypatch, error):
+    """A cycle makes anything that walks the chain (tracebacks, loggers) loop forever."""
+    monkeypatch.setattr(settings, "llm_fallback_provider", None)
+    script(monkeypatch, {"anthropic": [err(error)]})
+    with pytest.raises((litellm.AuthenticationError, AllProvidersFailedError)) as exc:
+        generate()
+    seen, pending = [], [getattr(exc.value, "errors", [exc.value])[0]]
+    while pending:
+        current = pending.pop()
+        assert current not in seen, "cycle"
+        seen.append(current)
+        pending += [e for e in (current.__cause__, current.__context__) if e is not None]

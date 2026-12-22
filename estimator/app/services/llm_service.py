@@ -113,10 +113,14 @@ def _call_provider(provider: str, system: str, user: str, response_model: type[M
         )
     except InstructorRetryException as exc:
         # Instructor wraps provider errors too: unwrap them so the fallback still sees them.
-        cause = exc.__cause__
-        if cause is not None and not isinstance(cause, RetryError):
-            raise cause from exc
-        raise
+        if exc.__cause__ is None or isinstance(exc.__cause__, RetryError):
+            raise
+        provider_error = exc.__cause__
+    else:
+        provider_error = None
+    if provider_error is not None:
+        # Raised outside the handler: chaining it to its own wrapper would make a cycle.
+        raise provider_error
     completion = Completion(
         result=result,
         provider=provider,
