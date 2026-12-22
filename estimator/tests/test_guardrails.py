@@ -112,7 +112,7 @@ def judged(monkeypatch, mode):
     monkeypatch.setattr(settings, "cache_enabled", True)
     monkeypatch.setattr(settings, "redis_url", None)
     get_cache.cache_clear()
-    verdict = reply({"coherent": False, "problems": ["Fase inventada"]}, tool="Verdict")
+    verdict = reply({"coherent": False, "problems": ["Fase inventada"]})
     return script(monkeypatch, {"anthropic": [reply(), verdict, reply(), verdict]})
 
 

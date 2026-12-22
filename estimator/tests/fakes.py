@@ -1,4 +1,4 @@
-"""Fakes for litellm: tool-call responses as Instructor expects them."""
+"""Fakes for litellm: JSON responses as Instructor expects them."""
 
 import json
 
@@ -14,16 +14,13 @@ ESTIMATE = {
 }
 
 
-def reply(payload: dict | None = None, tool: str = "EstimationResult"):
+def reply(payload: dict | None = None):
     return litellm.ModelResponse(
         model="m-1",
         choices=[{
             "index": 0,
-            "finish_reason": "tool_calls",
-            "message": {"role": "assistant", "content": None, "tool_calls": [{
-                "id": "call-1", "type": "function",
-                "function": {"name": tool, "arguments": json.dumps(payload or ESTIMATE)},
-            }]},
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": json.dumps(payload or ESTIMATE)},
         }],
         usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
     )

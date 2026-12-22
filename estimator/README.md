@@ -71,6 +71,7 @@ estimations come from `app/context/examples.py`, cleaned by the preprocessing la
 `EstimationResult` (`app/schemas.py`) is the contract with the model. Its validator checks that
 hours add up, the calendar is possible and low confidence is declared as `Out of scope:`.
 An answer that breaks a rule is sent back to the model, up to 3 attempts in total.
+Calls use the providers' native structured outputs, so the shape is constrained at generation time.
 
 ## Guardrails
 

@@ -111,7 +111,9 @@ def _call_provider(provider: str, system: str, user: str, response_model: type[M
         prompt_chars=len(system) + len(user),
     )
     started = time.perf_counter()
-    client = instructor.from_litellm(litellm.completion)
+    # Native structured outputs: the provider constrains the answer to the schema. Tool
+    # calling does not, and small models then often return malformed answers to retry.
+    client = instructor.from_litellm(litellm.completion, mode=instructor.Mode.JSON_SCHEMA)
     try:
         result, raw = client.chat.completions.create_with_completion(
             model=model,
