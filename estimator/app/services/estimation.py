@@ -10,6 +10,7 @@ from app.prompts.loader import render_estimation_prompt
 from app.schemas import EstimationRequest, EstimationResponse, EstimationResult
 from app.services import llm_service
 from app.services.cache import cache_key, get_cache, safe_get, safe_set
+from app.services.semantic_cache import bucket_for, get_semantic_cache
 
 logger = structlog.get_logger()
 
@@ -17,11 +18,21 @@ logger = structlog.get_logger()
 def estimate(request: EstimationRequest, prompt_version: str = "v1") -> EstimationResponse:
     check_input(request.description)  # before the cache: a hit must pass it too
     system, user = render_estimation_prompt(request, prompt_version)
-    key = cache_key(user, settings.llm_model_for(settings.llm_provider), system)
+    model = settings.llm_model_for(settings.llm_provider)
+    key = cache_key(user, model, system)
 
     cached = _from_entry(safe_get(get_cache(), key), "exact")
     if cached:
         return cached
+
+    # The exact cache goes first because it costs no embedding.
+    semantic = get_semantic_cache()
+    vector = semantic.embed(request.description) if semantic else None
+    if vector:
+        bucket = bucket_for(prompt_version, model, system, None)
+        cached = _from_entry(semantic.lookup(bucket, vector), "semantic")
+        if cached:
+            return cached
 
     done = llm_service.generate_structured(system, user, EstimationResult)
     result, redacted = redact_pii(done.result)
@@ -42,7 +53,10 @@ def estimate(request: EstimationRequest, prompt_version: str = "v1") -> Estimati
         output_tokens=done.output_tokens,
     )
     if not rejected:  # the cache repeats mistakes as fast as good answers
-        safe_set(get_cache(), key, response.model_dump(mode="json"))
+        entry = response.model_dump(mode="json")
+        safe_set(get_cache(), key, entry)
+        if vector:
+            semantic.store(bucket, vector, entry)
     return response
 
 

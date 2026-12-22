@@ -19,3 +19,4 @@ def no_external_checks(monkeypatch):
     monkeypatch.setattr(settings, "moderation_enabled", False)
     monkeypatch.setattr(settings, "judge_mode", "off")
     monkeypatch.setattr(settings, "guardrails_mode", "block")
+    monkeypatch.setattr(settings, "semantic_cache_enabled", False)

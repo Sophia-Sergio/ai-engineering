@@ -36,6 +36,13 @@ class Settings(BaseSettings):
     # A second model call reviews each new estimate. "log" only records the verdict.
     judge_mode: Literal["off", "log", "block"] = "log"
 
+    # Semantic cache (needs REDIS_URL with Redis Stack, and an OpenAI key for embeddings).
+    # Log only by default: watch the similarity scores before serving hits.
+    semantic_cache_enabled: bool = True
+    semantic_cache_log_only: bool = True
+    semantic_cache_threshold: float = 0.92
+    embedding_model: str = "text-embedding-3-small"
+
     # Where the Streamlit form finds the estimation service.
     api_url: str = "http://localhost:8000"
 
