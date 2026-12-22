@@ -1,0 +1,14 @@
+<reference_estimations>
+Estimaciones de proyectos anteriores. Úsalas para calibrar las horas con proyectos de alcance similar. Sigue el formato indicado en <output_format>, aunque estos ejemplos usen otro.
+
+{% for reference in references %}
+<example>
+**Resumen de la reunión:**
+{{ reference.meeting_summary }}
+
+**Estimación:**
+{{ reference.estimation }}
+</example>
+
+{% endfor %}
+</reference_estimations>

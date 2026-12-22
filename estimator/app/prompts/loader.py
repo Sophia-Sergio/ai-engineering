@@ -1,0 +1,36 @@
+"""The only place where Python touches the prompt templates."""
+
+from pathlib import Path
+
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+from app.context.examples import ESTIMATION_EXAMPLES
+from app.context.preprocessing import prepare_example
+from app.schemas import EstimationRequest
+
+PROMPTS_DIR = Path(__file__).parent
+
+_env = Environment(
+    loader=FileSystemLoader(PROMPTS_DIR),
+    undefined=StrictUndefined,  # a missing variable fails instead of rendering empty
+    trim_blocks=True,
+    lstrip_blocks=True,
+)
+
+
+def reference_estimations() -> list[dict]:
+    """The static CAG examples after preprocessing, as they reach the prompt."""
+    return [prepare_example(example) for example in ESTIMATION_EXAMPLES]
+
+
+def render_estimation_prompt(request: EstimationRequest, version: str = "v1") -> tuple[str, str]:
+    """(system, user) messages for a request, using the templates of `version`."""
+    context = request.model_dump(mode="json") | {
+        "version": version,
+        "references": reference_estimations(),
+    }
+    system, user = (
+        _env.get_template(f"estimation/{version}/{name}.j2").render(context)
+        for name in ("system", "user")
+    )
+    return system, user
