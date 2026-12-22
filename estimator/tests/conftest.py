@@ -11,3 +11,11 @@ def cache_off_by_default(monkeypatch):
     get_cache.cache_clear()
     yield
     get_cache.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def no_external_checks(monkeypatch):
+    """Tests never reach OpenAI or Redis unless they switch a check on with a fake."""
+    monkeypatch.setattr(settings, "moderation_enabled", False)
+    monkeypatch.setattr(settings, "judge_mode", "off")
+    monkeypatch.setattr(settings, "guardrails_mode", "block")

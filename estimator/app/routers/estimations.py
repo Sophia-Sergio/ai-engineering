@@ -9,6 +9,7 @@ from instructor.core import InstructorError
 from litellm import RateLimitError
 from openai import APIError
 
+from app.guardrails.input import InputViolation
 from app.schemas import EstimationRequest, EstimationResponse
 from app.services import estimation
 from app.services.llm_service import AllProvidersFailedError
@@ -44,6 +45,8 @@ def estimate(
     )
     try:
         return estimation.estimate(request, prompt_version)
+    except InputViolation as exc:
+        raise HTTPException(400, {"reason": exc.reason, "message": exc.message}) from exc
     except (AllProvidersFailedError, APIError, InstructorError) as exc:
         logger.error("estimation_failed", error_type=type(exc).__name__, error_msg=str(exc)[:300])
         raise _http_error(exc) from exc

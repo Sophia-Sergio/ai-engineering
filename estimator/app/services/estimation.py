@@ -4,6 +4,8 @@ import structlog
 from pydantic import ValidationError
 
 from app.config import settings
+from app.guardrails.input import check_input
+from app.guardrails.output import filtered, judge, redact_pii
 from app.prompts.loader import render_estimation_prompt
 from app.schemas import EstimationRequest, EstimationResponse, EstimationResult
 from app.services import llm_service
@@ -13,6 +15,7 @@ logger = structlog.get_logger()
 
 
 def estimate(request: EstimationRequest, prompt_version: str = "v1") -> EstimationResponse:
+    check_input(request.description)  # before the cache: a hit must pass it too
     system, user = render_estimation_prompt(request, prompt_version)
     key = cache_key(user, settings.llm_model_for(settings.llm_provider), system)
 
@@ -21,15 +24,25 @@ def estimate(request: EstimationRequest, prompt_version: str = "v1") -> Estimati
         return cached
 
     done = llm_service.generate_structured(system, user, EstimationResult)
+    result, redacted = redact_pii(done.result)
+    warnings = ["Se ocultaron datos personales en la respuesta."] if redacted else []
+    verdict = judge(request.description, result)
+    rejected = verdict is not None and not verdict.coherent
+    if rejected and settings.judge_mode == "block":
+        result = filtered(verdict.problems)
+        warnings.append("La revisión de coherencia rechazó la estimación: " + "; ".join(verdict.problems))
+
     response = EstimationResponse(
-        result=done.result,
+        result=result,
+        warnings=warnings,
         prompt_version=prompt_version,
         model=done.model,
         provider=done.provider,
         input_tokens=done.input_tokens,
         output_tokens=done.output_tokens,
     )
-    safe_set(get_cache(), key, response.model_dump(mode="json"))
+    if not rejected:  # the cache repeats mistakes as fast as good answers
+        safe_set(get_cache(), key, response.model_dump(mode="json"))
     return response
 
 

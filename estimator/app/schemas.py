@@ -88,6 +88,13 @@ class EstimationResult(BaseModel):
         return self
 
 
+class Verdict(BaseModel):
+    """The LLM judge's opinion of an estimate."""
+
+    coherent: bool
+    problems: list[str] = Field(default_factory=list)
+
+
 class EstimationResponse(BaseModel):
     result: EstimationResult
     prompt_version: str

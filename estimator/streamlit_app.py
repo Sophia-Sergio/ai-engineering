@@ -90,6 +90,8 @@ def request_estimation(request: EstimationRequest) -> dict:
     except httpx.HTTPStatusError as exc:
         try:
             detail = exc.response.json()["detail"]
+            if isinstance(detail, dict):  # an input guardrail explains what to fix
+                detail = detail["message"]
         except (ValueError, KeyError):
             detail = exc.response.text
         raise RuntimeError(f"El servicio respondió {exc.response.status_code}: {detail}") from exc

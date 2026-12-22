@@ -23,6 +23,15 @@ def reference_estimations() -> list[dict]:
     return [prepare_example(example) for example in ESTIMATION_EXAMPLES]
 
 
+def render_judge_prompt(description: str, result, version: str = "v1") -> tuple[str, str]:
+    context = {"description": description, "estimate": result.model_dump_json(indent=1)}
+    system, user = (
+        _env.get_template(f"judge/{version}/{name}.j2").render(context)
+        for name in ("system", "user")
+    )
+    return system, user
+
+
 def render_estimation_prompt(request: EstimationRequest, version: str = "v1") -> tuple[str, str]:
     """(system, user) messages for a request, using the templates of `version`."""
     context = request.model_dump(mode="json") | {

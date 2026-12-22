@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     cache_ttl_seconds: int = 86400  # 24 hours
     redis_url: str | None = None
 
+    # Guardrails. "log" records violations without blocking, to measure false positives.
+    guardrails_mode: Literal["block", "log"] = "block"
+    moderation_enabled: bool = True
+    # A second model call reviews each new estimate. "log" only records the verdict.
+    judge_mode: Literal["off", "log", "block"] = "log"
+
     # Where the Streamlit form finds the estimation service.
     api_url: str = "http://localhost:8000"
 
