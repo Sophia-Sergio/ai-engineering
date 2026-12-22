@@ -1,12 +1,16 @@
 """The only place where Python touches the prompt templates."""
 
+import hashlib
 from pathlib import Path
 
+import structlog
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from app.context.examples import ESTIMATION_EXAMPLES
 from app.context.preprocessing import prepare_example
 from app.schemas import EstimationRequest
+
+logger = structlog.get_logger()
 
 PROMPTS_DIR = Path(__file__).parent
 
@@ -41,5 +45,11 @@ def render_estimation_prompt(request: EstimationRequest, version: str = "v1") ->
     system, user = (
         _env.get_template(f"estimation/{version}/{name}.j2").render(context)
         for name in ("system", "user")
+    )
+    # A hash tells which exact prompt ran without putting the user's text in the logs.
+    logger.info(
+        "prompt_rendered",
+        version=version,
+        prompt_hash=hashlib.sha256(f"{system}\0{user}".encode()).hexdigest()[:12],
     )
     return system, user

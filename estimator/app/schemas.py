@@ -28,11 +28,25 @@ class OutputFormat(str, Enum):
     NARRATIVE = "narrative"
 
 
+class ReferenceProject(BaseModel):
+    """A past project the caller considers similar."""
+
+    name: str = Field(min_length=1, max_length=100)
+    description: str = Field(min_length=1, max_length=500)
+    hours: int = Field(ge=1)
+
+
 class EstimationRequest(BaseModel):
     description: str = Field(min_length=20, max_length=2000)
     project_type: ProjectType
     detail_level: DetailLevel
     output_format: OutputFormat
+    reference_projects: list[ReferenceProject] | None = Field(default=None, max_length=5)
+
+    def user_texts(self) -> str:
+        """Everything the caller typed, which is what the input guardrails must read."""
+        references = [f"{r.name}: {r.description}" for r in self.reference_projects or []]
+        return "\n".join([self.description, *references])
 
 
 class Phase(BaseModel):

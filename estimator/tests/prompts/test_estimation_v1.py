@@ -4,6 +4,7 @@ import re
 
 import pytest
 from jinja2 import TemplateNotFound
+from structlog.testing import capture_logs
 
 from app.prompts.loader import render_estimation_prompt
 from app.schemas import EstimationRequest
@@ -62,3 +63,26 @@ def test_project_type_is_written_for_humans():
 def test_an_unknown_version_fails_instead_of_falling_back():
     with pytest.raises(TemplateNotFound):
         render_estimation_prompt(request(), version="v99")
+
+
+REFERENCE = {"name": "Portal de socios", "description": "Reservas y pagos", "hours": 300}
+
+
+def test_reference_projects_are_listed_only_when_sent():
+    assert "<reference_projects>" not in render_estimation_prompt(request())[1]
+    _, user = render_estimation_prompt(request(reference_projects=[REFERENCE]))
+    assert "- Portal de socios (300 h): Reservas y pagos" in user
+
+
+def test_v2_is_a_different_prompt_with_the_same_inputs():
+    v1, v2 = (render_estimation_prompt(request(), version=v) for v in ("v1", "v2"))
+    assert v1[0] != v2[0] and v1[1] == v2[1]
+    assert v2[0].count("<example>") == 6
+
+
+def test_a_render_logs_version_and_hash_but_no_text():
+    with capture_logs() as logs:
+        render_estimation_prompt(request())
+    assert logs[0]["event"] == "prompt_rendered" and logs[0]["version"] == "v1"
+    assert len(logs[0]["prompt_hash"]) == 12
+    assert "gimnasio" not in str(logs) and "notificaciones" not in str(logs)

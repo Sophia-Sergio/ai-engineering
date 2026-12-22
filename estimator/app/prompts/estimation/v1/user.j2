@@ -1,5 +1,13 @@
 <project_description>
 {{ description }}
 </project_description>
+{% if reference_projects %}
+
+<reference_projects>
+{% for project in reference_projects %}
+- {{ project.name }} ({{ project.hours }} h): {{ project.description }}
+{% endfor %}
+</reference_projects>
+{% endif %}
 
 Estima este proyecto. Escribe todos los textos (summary, fases, supuestos, equipo y riesgos) en el mismo idioma que la descripción. Lo único que no se traduce es el prefijo "Out of scope:".

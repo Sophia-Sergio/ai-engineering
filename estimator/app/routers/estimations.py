@@ -31,7 +31,7 @@ def _http_error(exc: Exception) -> HTTPException:
 
 @router.post("/estimate", response_model=EstimationResponse)
 def estimate(
-    request: EstimationRequest, prompt_version: Literal["v1"] = "v1"
+    request: EstimationRequest, prompt_version: Literal["v1", "v2"] = "v1"
 ) -> EstimationResponse:
     """Run the estimation pipeline for the parameters of the form."""
     # Lengths and options only: the description is never logged.

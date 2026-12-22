@@ -16,7 +16,7 @@ logger = structlog.get_logger()
 
 
 def estimate(request: EstimationRequest, prompt_version: str = "v1") -> EstimationResponse:
-    check_input(request.description)  # before the cache: a hit must pass it too
+    check_input(request.user_texts())  # before the cache: a hit must pass it too
     system, user = render_estimation_prompt(request, prompt_version)
     model = settings.llm_model_for(settings.llm_provider)
     key = cache_key(user, model, system)
@@ -29,7 +29,8 @@ def estimate(request: EstimationRequest, prompt_version: str = "v1") -> Estimati
     semantic = get_semantic_cache()
     vector = semantic.embed(request.description) if semantic else None
     if vector:
-        bucket = bucket_for(prompt_version, model, system, None)
+        references = request.model_dump(mode="json")["reference_projects"]
+        bucket = bucket_for(prompt_version, model, system, references)
         cached = _from_entry(semantic.lookup(bucket, vector), "semantic")
         if cached:
             return cached
@@ -37,7 +38,7 @@ def estimate(request: EstimationRequest, prompt_version: str = "v1") -> Estimati
     done = llm_service.generate_structured(system, user, EstimationResult)
     result, redacted = redact_pii(done.result)
     warnings = ["Se ocultaron datos personales en la respuesta."] if redacted else []
-    verdict = judge(request.description, result)
+    verdict = judge(request.user_texts(), result)
     rejected = verdict is not None and not verdict.coherent
     if rejected and settings.judge_mode == "block":
         result = filtered(verdict.problems)
