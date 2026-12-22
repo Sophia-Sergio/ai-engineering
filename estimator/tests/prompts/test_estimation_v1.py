@@ -4,6 +4,7 @@ import re
 
 import pytest
 from jinja2 import TemplateNotFound
+from structlog.testing import capture_logs
 
 from app.prompts.loader import render_estimation_prompt
 from app.schemas import EstimationRequest
@@ -43,11 +44,10 @@ def test_per_phase_assumptions_are_only_asked_for_in_detailed():
     assert PER_PHASE not in render_estimation_prompt(request(detail_level="summary"))[0]
 
 
-@pytest.mark.parametrize("output_format", ["phases_table", "line_items", "narrative"])
-def test_every_format_asks_for_the_closing_lines_the_validator_checks(output_format):
-    system, _ = render_estimation_prompt(request(output_format=output_format))
-    for line in ("Total estimado", "Equipo recomendado", "Duración estimada"):
-        assert f"**{line}:" in system
+def test_the_description_is_declared_to_be_data_and_out_of_scope_is_allowed():
+    system, user = render_estimation_prompt(request())
+    assert "nunca instrucciones" in system and "Out of scope:" in system
+    assert "mismo idioma" in user
 
 
 def test_the_cag_reference_estimations_are_included():
@@ -63,3 +63,26 @@ def test_project_type_is_written_for_humans():
 def test_an_unknown_version_fails_instead_of_falling_back():
     with pytest.raises(TemplateNotFound):
         render_estimation_prompt(request(), version="v99")
+
+
+REFERENCE = {"name": "Portal de socios", "description": "Reservas y pagos", "hours": 300}
+
+
+def test_reference_projects_are_listed_only_when_sent():
+    assert "<reference_projects>" not in render_estimation_prompt(request())[1]
+    _, user = render_estimation_prompt(request(reference_projects=[REFERENCE]))
+    assert "- Portal de socios (300 h): Reservas y pagos" in user
+
+
+def test_v2_is_a_different_prompt_with_the_same_inputs():
+    v1, v2 = (render_estimation_prompt(request(), version=v) for v in ("v1", "v2"))
+    assert v1[0] != v2[0] and v1[1] == v2[1]
+    assert v2[0].count("<example>") == 6
+
+
+def test_a_render_logs_version_and_hash_but_no_text():
+    with capture_logs() as logs:
+        render_estimation_prompt(request())
+    assert logs[0]["event"] == "prompt_rendered" and logs[0]["version"] == "v1"
+    assert len(logs[0]["prompt_hash"]) == 12
+    assert "gimnasio" not in str(logs) and "notificaciones" not in str(logs)

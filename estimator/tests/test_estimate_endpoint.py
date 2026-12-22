@@ -1,11 +1,12 @@
 """POST /api/v1/estimate, with litellm.completion mocked."""
 
-from types import SimpleNamespace
-
 import litellm
+import pytest
 from fastapi.testclient import TestClient
 
+from app.config import settings
 from app.main import app
+from tests.fakes import ESTIMATE, err, reply, script
 
 client = TestClient(app)
 
@@ -15,37 +16,45 @@ BODY = {
     "detail_level": "medium",
     "output_format": "narrative",
 }
-ANSWER = """Visión general.
-**Total estimado: 100 horas**
-**Equipo recomendado: 2 desarrolladores**
-**Duración estimada: 6 semanas**
-"""
 
 
-def test_sends_system_and_user_messages_and_returns_the_text(monkeypatch):
-    calls = []
+@pytest.fixture(autouse=True)
+def config(monkeypatch):
+    monkeypatch.setattr(settings, "llm_provider", "anthropic")
+    monkeypatch.setattr(settings, "llm_fallback_provider", "openai")
 
-    def fake_completion(model, **kwargs):
-        calls.append(kwargs["messages"])
-        return SimpleNamespace(
-            model="m-1",
-            choices=[SimpleNamespace(message=SimpleNamespace(content=ANSWER), finish_reason="stop")],
-            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
-        )
 
-    monkeypatch.setattr(litellm, "completion", fake_completion)
-    response = client.post("/api/v1/estimate", json=BODY)
+def post(**changes):
+    return client.post("/api/v1/estimate", json=BODY | changes)
 
-    assert response.status_code == 200
-    body = response.json()
-    assert (body["text"], body["prompt_version"], body["truncated"]) == (ANSWER, "v1", False)
-    assert body["issues"] == []  # judged as a narrative, not as a task list
-    system, user = calls[0]
-    assert (system["role"], user["role"]) == ("system", "user")
-    assert "<output_format>" in system["content"]
+
+def test_returns_the_validated_estimate(monkeypatch):
+    calls = script(monkeypatch, {"anthropic": [reply()]})
+    body = post().json()
+    assert body["result"]["total_hours"] == ESTIMATE["total_hours"]
+    assert (body["prompt_version"], body["cached"], body["provider"]) == ("v1", False, "anthropic")
+    system, user = calls[0]["messages"]
     assert BODY["description"] in user["content"]
     assert BODY["description"] not in system["content"]
 
 
 def test_an_invalid_request_is_a_422():
-    assert client.post("/api/v1/estimate", json=BODY | {"project_type": "house"}).status_code == 422
+    assert post(project_type="house").status_code == 422
+    assert client.post("/api/v1/estimate?prompt_version=../v1", json=BODY).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "outcomes, status",
+    [
+        ({"anthropic": [err(litellm.RateLimitError)], "openai": [err(litellm.RateLimitError)]}, 429),
+        ({"anthropic": [err(litellm.InternalServerError)], "openai": [err(litellm.RateLimitError)]}, 503),
+        ({"anthropic": [err(litellm.AuthenticationError)]}, 502),
+        ({"anthropic": [reply(ESTIMATE | {"total_hours": 1})] * 3}, 502),
+    ],
+    ids=["rate-limit", "unavailable", "auth", "never-valid"],
+)
+def test_failures_map_to_a_status_without_internal_details(monkeypatch, outcomes, status):
+    script(monkeypatch, outcomes)
+    response = post()
+    assert response.status_code == status
+    assert "boom" not in response.text

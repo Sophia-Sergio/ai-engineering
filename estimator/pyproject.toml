@@ -6,13 +6,18 @@ dependencies = [
     "anthropic>=2.14.0",
     "fastapi>=0.165.0",
     "httpx>=0.29.0",
+    "instructor>=1.18.0",
     "jinja2>=3.1.6",
     "litellm>=1.111.1",
+    "numpy>=2.5.5",
+    "openai>=3.61.0",
     "pydantic-settings>=2.16.3",
     "python-dotenv>=1.2.4",
     "redis>=8.2.0",
+    "redisvl>=0.35.0",
     "streamlit>=1.68.0",
     "structlog>=26.1.0",
+    "tenacity>=9.2.1",
     "uvicorn[standard]>=0.55.0",
 ]
 
@@ -20,7 +25,9 @@ dependencies = [
 dev = [
     "fakeredis>=2.41.0",
     "pytest>=9.2.0",
+    "pytest-timeout>=2.4.0",
 ]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+timeout = 60

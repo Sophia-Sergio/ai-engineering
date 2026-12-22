@@ -1,0 +1,12 @@
+# Redis with the search module, which the semantic cache needs.
+# Start it with `docker compose up -d`, then set REDIS_URL=redis://localhost:6379/0
+services:
+  redis:
+    image: redis:8-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5

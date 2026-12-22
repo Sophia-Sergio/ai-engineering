@@ -1,50 +1,21 @@
-"""Exact-match response cache, with litellm.completion mocked."""
-
-from types import SimpleNamespace
+"""Exact-match cache: backends and its use by the pipeline."""
 
 import fakeredis
-import litellm
 import pytest
 
 from app.config import settings
+from app.schemas import EstimationRequest
 from app.services import cache as cache_module
-from app.services import llm_service
+from app.services import estimation
 from app.services.cache import MemoryCache, RedisCache, cache_key, get_cache
-from app.services.llm_service import generate_estimation, stream_estimation
+from tests.fakes import reply, script
 
-GOOD = "Total: 10 horas"
-
-
-def response(text=GOOD, finish="stop"):
-    return SimpleNamespace(
-        model="m-1",
-        choices=[SimpleNamespace(message=SimpleNamespace(content=text), finish_reason=finish)],
-        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
-    )
+DESCRIPTION = "Panel web de inventario con usuarios, roles y alertas de stock."
 
 
-def stream_chunks(*texts, finish="stop"):
-    chunks = [
-        SimpleNamespace(
-            model="m-1",
-            choices=[SimpleNamespace(delta=SimpleNamespace(content=t), finish_reason=None)],
-            usage=None,
-        )
-        for t in texts
-    ]
-    chunks.append(
-        SimpleNamespace(
-            model="m-1",
-            choices=[SimpleNamespace(delta=SimpleNamespace(content=None), finish_reason=finish)],
-            usage=None,
-        )
-    )
-    chunks.append(
-        SimpleNamespace(
-            model="m-1", choices=[], usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5)
-        )
-    )
-    return iter(chunks)
+def request(description=DESCRIPTION, **changes):
+    fields = {"project_type": "web_saas", "detail_level": "medium", "output_format": "line_items"}
+    return EstimationRequest(description=description, **fields | changes)
 
 
 @pytest.fixture
@@ -52,34 +23,15 @@ def cache_on(monkeypatch):
     monkeypatch.setattr(settings, "cache_enabled", True)
     monkeypatch.setattr(settings, "redis_url", None)
     monkeypatch.setattr(settings, "llm_provider", "anthropic")
-    monkeypatch.setattr(settings, "llm_fallback_provider", None)
-    monkeypatch.setattr(llm_service, "validate_estimation", lambda text, output_format: [])
     get_cache.cache_clear()
 
 
-def fake_llm(monkeypatch, outcomes):
-    calls = []
-
-    def completion(model, **kwargs):
-        calls.append(kwargs.get("stream", False))
-        return outcomes.pop(0)
-
-    monkeypatch.setattr(litellm, "completion", completion)
-    return calls
-
-
-# --- key -------------------------------------------------------------------
-
-
-def test_key_is_stable_and_depends_on_every_input():
+def test_the_key_covers_everything_that_changes_the_answer():
     base = cache_key("t", "anthropic/m", "sys")
     assert base == cache_key("t", "anthropic/m", "sys")
     assert base != cache_key("t2", "anthropic/m", "sys")
     assert base != cache_key("t", "openai/m", "sys")
     assert base != cache_key("t", "anthropic/m", "sys with other examples")
-
-
-# --- backends --------------------------------------------------------------
 
 
 def test_memory_cache_expires_entries(monkeypatch):
@@ -96,8 +48,8 @@ def test_redis_cache_roundtrip_and_ttl():
     client = fakeredis.FakeRedis(decode_responses=True)
     cache = RedisCache(client, ttl=60)
     assert cache.get("k") is None
-    cache.set("k", {"estimation": "x"})
-    assert cache.get("k") == {"estimation": "x"}
+    cache.set("k", {"a": "x"})
+    assert cache.get("k") == {"a": "x"}
     assert 0 < client.ttl("k") <= 60
 
 
@@ -108,53 +60,23 @@ def test_redis_is_used_when_url_is_set(monkeypatch):
     assert isinstance(get_cache(), RedisCache)
 
 
-def test_disabled_cache_is_none():
-    assert get_cache() is None
-
-
-# --- generate_estimation -----------------------------------------------------
-
-
-def test_second_identical_request_is_served_from_cache(monkeypatch, cache_on):
-    calls = fake_llm(monkeypatch, [response()])
-    first = generate_estimation("sys", "misma transcripción")
-    second = generate_estimation("sys", "misma transcripción")
+def test_an_identical_request_is_served_from_cache(monkeypatch, cache_on):
+    calls = script(monkeypatch, {"anthropic": [reply()]})
+    first, second = estimation.estimate(request()), estimation.estimate(request())
     assert len(calls) == 1
-    assert (first.cache_hit, second.cache_hit) == (False, True)
-    assert second.estimation == first.estimation
+    assert (first.cached, second.cached, second.cache_kind) == (False, True, "exact")
+    assert second.result.model_dump() == first.result.model_dump()
     assert (second.input_tokens, second.output_tokens) == (0, 0)
 
 
-def test_different_transcription_misses(monkeypatch, cache_on):
-    calls = fake_llm(monkeypatch, [response(), response()])
-    generate_estimation("sys", "uno")
-    generate_estimation("sys", "dos")
+def test_other_parameters_miss(monkeypatch, cache_on):
+    calls = script(monkeypatch, {"anthropic": [reply(), reply()]})
+    estimation.estimate(request())
+    estimation.estimate(request(detail_level="detailed"))
     assert len(calls) == 2
 
 
-def test_changed_examples_invalidate_the_entry(monkeypatch, cache_on):
-    calls = fake_llm(monkeypatch, [response(), response()])
-    generate_estimation("sys", "misma")
-    generate_estimation("instrucciones nuevas", "misma")
-    assert len(calls) == 2
-
-
-def test_truncated_answer_is_not_cached(monkeypatch, cache_on):
-    calls = fake_llm(monkeypatch, [response(finish="length"), response()])
-    generate_estimation("sys", "larga")
-    assert not generate_estimation("sys", "larga").cache_hit
-    assert len(calls) == 2
-
-
-def test_answer_with_issues_is_not_cached(monkeypatch, cache_on):
-    monkeypatch.setattr(llm_service, "validate_estimation", lambda text, output_format: ["total incoherente"])
-    calls = fake_llm(monkeypatch, [response(), response()])
-    generate_estimation("sys", "dudosa")
-    generate_estimation("sys", "dudosa")
-    assert len(calls) == 2
-
-
-def test_broken_cache_does_not_break_the_request(monkeypatch, cache_on):
+def test_a_broken_cache_does_not_break_the_request(monkeypatch, cache_on):
     class Broken:
         def get(self, key):
             raise ConnectionError("redis down")
@@ -162,36 +84,12 @@ def test_broken_cache_does_not_break_the_request(monkeypatch, cache_on):
         def set(self, key, value):
             raise ConnectionError("redis down")
 
-    monkeypatch.setattr(llm_service, "get_cache", lambda: Broken())
-    fake_llm(monkeypatch, [response()])
-    result = generate_estimation("sys", "x")
-    assert result.estimation == GOOD and not result.cache_hit
+    monkeypatch.setattr(estimation, "get_cache", lambda: Broken())
+    script(monkeypatch, {"anthropic": [reply()]})
+    assert not estimation.estimate(request()).cached
 
 
-# --- stream_estimation -------------------------------------------------------
-
-
-def test_stream_miss_is_stored_and_next_request_is_a_hit(monkeypatch, cache_on):
-    calls = fake_llm(monkeypatch, [stream_chunks("Total: ", "10 horas")])
-    first = stream_estimation("sys", "x")
-    assert "".join(first) == GOOD and not first.cache_hit
-    second = stream_estimation("sys", "x")
-    assert second.cache_hit
-    assert "".join(second) == GOOD
-    assert (second.input_tokens, second.output_tokens) == (0, 0)
-    assert len(calls) == 1
-
-
-def test_unfinished_stream_is_not_stored(monkeypatch, cache_on):
-    calls = fake_llm(monkeypatch, [stream_chunks("a", "b"), stream_chunks("a", "b")])
-    partial = iter(stream_estimation("sys", "x"))
-    next(partial)  # the reader gives up before the end
-    partial.close()
-    assert not stream_estimation("sys", "x").cache_hit
-    assert len(calls) == 2
-
-
-def test_truncated_stream_is_not_stored(monkeypatch, cache_on):
-    fake_llm(monkeypatch, [stream_chunks("corta", finish="length"), stream_chunks("ok")])
-    list(stream_estimation("sys", "x"))
-    assert not stream_estimation("sys", "x").cache_hit
+def test_an_entry_with_an_old_shape_is_a_miss(monkeypatch, cache_on):
+    monkeypatch.setattr(estimation, "safe_get", lambda cache, key: {"estimation": "texto"})
+    script(monkeypatch, {"anthropic": [reply()]})
+    assert not estimation.estimate(request()).cached
