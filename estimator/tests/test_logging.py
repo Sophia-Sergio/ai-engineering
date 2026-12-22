@@ -12,7 +12,7 @@ from app.logging_config import configure_logging
 from app.main import app
 from app.schemas import EstimationResult
 from app.services import llm_service
-from tests.fakes import err, reply, script
+from tests.fakes import ESTIMATE, err, reply, script
 
 SECRET = "texto-secreto-del-cliente para estimar"
 
@@ -58,3 +58,12 @@ def test_the_request_id_reaches_the_logs_of_the_endpoint(monkeypatch, capsys):
     lines = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
     assert {e["request_id"] for e in lines} == {"req-42"}
     assert {"estimation_requested", "llm_call_completed", "request_completed"} <= {e["event"] for e in lines}
+
+
+def test_each_invalid_answer_is_logged_with_the_rule_it_broke(monkeypatch):
+    script(monkeypatch, {"anthropic": [reply(ESTIMATE | {"total_hours": 1}), reply()]})
+    with capture_logs() as logs:
+        llm_service.generate_structured("sys", "user", EstimationResult)
+    invalid = events(logs, "llm_answer_invalid")
+    assert len(invalid) == 1 and invalid[0]["attempt"] == 1
+    assert "sum of the phase hours" in invalid[0]["errors"][0]

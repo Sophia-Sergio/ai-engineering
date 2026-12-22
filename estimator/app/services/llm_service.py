@@ -84,6 +84,22 @@ def _log_completed(
     )
 
 
+def _log_invalid_answer(provider: str, attempt) -> None:
+    """Each retry costs a full call, so it must be visible. Field and message only:
+    the rejected values may carry the user's text."""
+    exc = attempt.outcome.exception()
+    if not isinstance(exc, (ValidationError, json.JSONDecodeError)):
+        return
+    errors = (
+        [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()]
+        if isinstance(exc, ValidationError)
+        else ["invalid JSON"]
+    )
+    logger.warning(
+        "llm_answer_invalid", provider=provider, attempt=attempt.attempt_number, errors=errors[:5]
+    )
+
+
 def _call_provider(provider: str, system: str, user: str, response_model: type[M]) -> Completion[M]:
     """One provider. Instructor retries invalid answers; provider errors are the policy's job."""
     model = settings.llm_model_for(provider)
@@ -108,6 +124,7 @@ def _call_provider(provider: str, system: str, user: str, response_model: type[M
             max_retries=Retrying(
                 stop=stop_after_attempt(VALIDATION_ATTEMPTS),
                 retry=retry_if_exception_type((ValidationError, json.JSONDecodeError)),
+                after=lambda attempt: _log_invalid_answer(provider, attempt),
             ),
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
         )

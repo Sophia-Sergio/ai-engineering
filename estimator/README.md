@@ -111,7 +111,7 @@ development, JSON when `ENV=production`; `LOG_LEVEL` sets the minimum level.
 
 Every request gets an id (taken from a valid `X-Request-ID` header or generated), bound to
 all its logs and returned in the `X-Request-ID` response header. Events include `prompt_rendered`, `llm_call_started`, `llm_call_completed` (provider, model,
-tokens, `cost_usd`, `latency_ms`, `fallback_used`), `llm_call_failed`, `cache_hit`,
+tokens, `cost_usd`, `latency_ms`, `fallback_used`), `llm_call_failed`, `llm_answer_invalid` (a retry, with the rule it broke), `cache_hit`,
 `semantic_cache_lookup`, `input_guardrail_triggered`, `judge_verdict` and `request_completed`.
 
 The prompt text is never logged, only its length.
