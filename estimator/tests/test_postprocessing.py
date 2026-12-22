@@ -1,5 +1,6 @@
 import pytest
 
+from app.schemas import OutputFormat
 from app.services.postprocessing import validate_estimation
 
 # The exact format of the CAG examples.
@@ -59,3 +60,35 @@ def test_still_catches_an_incoherent_total():
     issues = validate_estimation(PLAIN.replace("100 horas", "120 horas"))
     assert len(issues) == 1
     assert "120 h" in issues[0]
+
+
+CLOSING = """
+**Total estimado: 100 horas**
+**Equipo recomendado: 2 desarrolladores**
+**Duración estimada: 6 semanas**
+"""
+TABLE = """\
+| Fase | Horas | Duración (semanas) | Confianza (confidence_pct) |
+|---|---|---|---|
+| **Diseño** | 40 | 2 | 80 % |
+| Desarrollo | 60 h | 4 | 70 % |
+""" + CLOSING
+
+
+def test_a_phases_table_is_valid():
+    assert validate_estimation(TABLE, OutputFormat.PHASES_TABLE) == []
+
+
+def test_a_phases_table_total_must_match_its_rows():
+    issues = validate_estimation(TABLE.replace("| 40 |", "| 50 |"), OutputFormat.PHASES_TABLE)
+    assert len(issues) == 1 and "110 h" in issues[0]
+
+
+def test_a_total_row_in_the_table_is_not_counted_twice():
+    text = TABLE.replace(CLOSING, "| Total | 100 | 6 | 75 % |\n" + CLOSING)
+    assert validate_estimation(text, OutputFormat.PHASES_TABLE) == []
+
+
+def test_a_narrative_needs_only_the_closing_lines():
+    assert validate_estimation("Visión general del proyecto." + CLOSING, OutputFormat.NARRATIVE) == []
+    assert len(validate_estimation("Visión general.", OutputFormat.NARRATIVE)) == 3

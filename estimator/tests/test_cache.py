@@ -53,7 +53,7 @@ def cache_on(monkeypatch):
     monkeypatch.setattr(settings, "redis_url", None)
     monkeypatch.setattr(settings, "llm_provider", "anthropic")
     monkeypatch.setattr(settings, "llm_fallback_provider", None)
-    monkeypatch.setattr(llm_service, "validate_estimation", lambda text: [])
+    monkeypatch.setattr(llm_service, "validate_estimation", lambda text, output_format: [])
     get_cache.cache_clear()
 
 
@@ -117,8 +117,8 @@ def test_disabled_cache_is_none():
 
 def test_second_identical_request_is_served_from_cache(monkeypatch, cache_on):
     calls = fake_llm(monkeypatch, [response()])
-    first = generate_estimation("misma transcripción")
-    second = generate_estimation("misma transcripción")
+    first = generate_estimation("sys", "misma transcripción")
+    second = generate_estimation("sys", "misma transcripción")
     assert len(calls) == 1
     assert (first.cache_hit, second.cache_hit) == (False, True)
     assert second.estimation == first.estimation
@@ -127,31 +127,30 @@ def test_second_identical_request_is_served_from_cache(monkeypatch, cache_on):
 
 def test_different_transcription_misses(monkeypatch, cache_on):
     calls = fake_llm(monkeypatch, [response(), response()])
-    generate_estimation("uno")
-    generate_estimation("dos")
+    generate_estimation("sys", "uno")
+    generate_estimation("sys", "dos")
     assert len(calls) == 2
 
 
 def test_changed_examples_invalidate_the_entry(monkeypatch, cache_on):
     calls = fake_llm(monkeypatch, [response(), response()])
-    generate_estimation("misma")
-    monkeypatch.setattr(llm_service, "SYSTEM_INSTRUCTIONS", "instrucciones nuevas")
-    generate_estimation("misma")
+    generate_estimation("sys", "misma")
+    generate_estimation("instrucciones nuevas", "misma")
     assert len(calls) == 2
 
 
 def test_truncated_answer_is_not_cached(monkeypatch, cache_on):
     calls = fake_llm(monkeypatch, [response(finish="length"), response()])
-    generate_estimation("larga")
-    assert not generate_estimation("larga").cache_hit
+    generate_estimation("sys", "larga")
+    assert not generate_estimation("sys", "larga").cache_hit
     assert len(calls) == 2
 
 
 def test_answer_with_issues_is_not_cached(monkeypatch, cache_on):
-    monkeypatch.setattr(llm_service, "validate_estimation", lambda text: ["total incoherente"])
+    monkeypatch.setattr(llm_service, "validate_estimation", lambda text, output_format: ["total incoherente"])
     calls = fake_llm(monkeypatch, [response(), response()])
-    generate_estimation("dudosa")
-    generate_estimation("dudosa")
+    generate_estimation("sys", "dudosa")
+    generate_estimation("sys", "dudosa")
     assert len(calls) == 2
 
 
@@ -165,7 +164,7 @@ def test_broken_cache_does_not_break_the_request(monkeypatch, cache_on):
 
     monkeypatch.setattr(llm_service, "get_cache", lambda: Broken())
     fake_llm(monkeypatch, [response()])
-    result = generate_estimation("x")
+    result = generate_estimation("sys", "x")
     assert result.estimation == GOOD and not result.cache_hit
 
 
@@ -174,9 +173,9 @@ def test_broken_cache_does_not_break_the_request(monkeypatch, cache_on):
 
 def test_stream_miss_is_stored_and_next_request_is_a_hit(monkeypatch, cache_on):
     calls = fake_llm(monkeypatch, [stream_chunks("Total: ", "10 horas")])
-    first = stream_estimation("x")
+    first = stream_estimation("sys", "x")
     assert "".join(first) == GOOD and not first.cache_hit
-    second = stream_estimation("x")
+    second = stream_estimation("sys", "x")
     assert second.cache_hit
     assert "".join(second) == GOOD
     assert (second.input_tokens, second.output_tokens) == (0, 0)
@@ -185,14 +184,14 @@ def test_stream_miss_is_stored_and_next_request_is_a_hit(monkeypatch, cache_on):
 
 def test_unfinished_stream_is_not_stored(monkeypatch, cache_on):
     calls = fake_llm(monkeypatch, [stream_chunks("a", "b"), stream_chunks("a", "b")])
-    partial = iter(stream_estimation("x"))
+    partial = iter(stream_estimation("sys", "x"))
     next(partial)  # the reader gives up before the end
     partial.close()
-    assert not stream_estimation("x").cache_hit
+    assert not stream_estimation("sys", "x").cache_hit
     assert len(calls) == 2
 
 
 def test_truncated_stream_is_not_stored(monkeypatch, cache_on):
     fake_llm(monkeypatch, [stream_chunks("corta", finish="length"), stream_chunks("ok")])
-    list(stream_estimation("x"))
-    assert not stream_estimation("x").cache_hit
+    list(stream_estimation("sys", "x"))
+    assert not stream_estimation("sys", "x").cache_hit

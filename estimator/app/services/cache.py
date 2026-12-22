@@ -1,6 +1,6 @@
 """Exact-match cache for LLM responses.
 
-The same transcription, with the same model and the same system prompt, always
+The same user message, with the same model and the same system prompt, always
 gives an estimation we are happy to reuse, so it is not regenerated. The key
 includes everything that changes the answer: when the CAG examples (part of the
 system prompt) change, the keys change and the old entries simply expire.
@@ -20,9 +20,9 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 
-def cache_key(transcription: str, model: str, system_prompt: str) -> str:
+def cache_key(user_message: str, model: str, system_prompt: str) -> str:
     raw = json.dumps(
-        {"prompt": transcription, "model": model, "system_prompt": system_prompt},
+        {"prompt": user_message, "model": model, "system_prompt": system_prompt},
         sort_keys=True,
     )
     return f"llm:{hashlib.sha256(raw.encode()).hexdigest()}"

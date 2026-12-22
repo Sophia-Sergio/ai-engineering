@@ -40,4 +40,5 @@ class EstimationResponse(BaseModel):
     input_tokens: int
     output_tokens: int
     cache_hit: bool = False
+    truncated: bool = False  # cut off by the output token limit
     issues: list[str] = Field(default_factory=list)

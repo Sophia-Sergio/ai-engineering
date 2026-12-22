@@ -1,4 +1,4 @@
-"""Estimation endpoint: receives a meeting transcription and returns an estimation."""
+"""Estimation endpoints: take typed project parameters and return an estimation."""
 
 import json
 from collections.abc import Iterator
@@ -10,8 +10,9 @@ from fastapi.sse import EventSourceResponse, format_sse_event
 # LiteLLM maps every provider's errors onto OpenAI-style exceptions.
 from litellm import RateLimitError
 from openai import APIError
-from pydantic import BaseModel, Field
 
+from app.prompts.loader import render_estimation_prompt
+from app.schemas import EstimationRequest, EstimationResponse, OutputFormat
 from app.services.llm_service import (
     AllProvidersFailedError,
     generate_estimation,
@@ -22,28 +23,7 @@ from app.services.postprocessing import validate_estimation
 router = APIRouter()
 logger = structlog.get_logger()
 
-
-class EstimationRequest(BaseModel):
-    transcription: str = Field(
-        min_length=1,
-        description="Transcripción de la reunión con el cliente.",
-    )
-
-
-class EstimationResponse(BaseModel):
-    estimation: str = Field(description="Estimación generada por el LLM.")
-    model: str = Field(description="Modelo que generó la estimación.")
-    provider: str = Field(description="Proveedor del LLM (openai o anthropic).")
-    input_tokens: int = Field(description="Tokens de entrada consumidos.")
-    output_tokens: int = Field(description="Tokens de salida generados.")
-    cache_hit: bool = Field(
-        default=False,
-        description="True si la estimación salió de la caché y no se llamó al LLM.",
-    )
-    issues: list[str] = Field(
-        default_factory=list,
-        description="Incoherencias detectadas en la estimación; vacío si es coherente.",
-    )
+PROMPT_VERSION = "v1"
 
 
 def _http_error(exc: Exception) -> HTTPException:
@@ -60,24 +40,16 @@ def _http_error(exc: Exception) -> HTTPException:
 
 @router.post("/estimate", response_model=EstimationResponse)
 def estimate(request: EstimationRequest) -> EstimationResponse:
-    """Generate a project estimation from a meeting transcription."""
+    """Generate a project estimation from the parameters of the form."""
+    system, user = render_estimation_prompt(request, PROMPT_VERSION)
     try:
-        result = generate_estimation(request.transcription)
-    except AllProvidersFailedError as exc:
-        if all(isinstance(e, RateLimitError) for e in exc.errors):
-            raise HTTPException(
-                status_code=429,
-                detail="LLM provider rate limit reached, try again later.",
-            ) from exc
-        raise HTTPException(
-            status_code=503, detail="All LLM providers are unavailable."
-        ) from exc
-    except APIError as exc:
-        raise HTTPException(
-            status_code=502, detail=f"LLM provider error: {exc}"
-        ) from exc
+        result = generate_estimation(system, user, request.output_format)
+    except (AllProvidersFailedError, APIError) as exc:
+        raise _http_error(exc) from exc
     return EstimationResponse(
-        estimation=result.estimation,
+        text=result.estimation,
+        prompt_version=PROMPT_VERSION,
+        truncated=result.finish_reason == "length",
         model=result.model,
         provider=result.provider,
         input_tokens=result.input_tokens,
@@ -91,7 +63,7 @@ def _sse(data, event: str | None = None) -> bytes:
     return format_sse_event(data_str=json.dumps(data), event=event)
 
 
-def _sse_events(stream) -> Iterator[bytes]:
+def _sse_events(stream, output_format: OutputFormat) -> Iterator[bytes]:
     """The body of the SSE response: text chunks, then `meta` (or `error`)."""
     try:
         for text in stream:
@@ -102,6 +74,7 @@ def _sse_events(stream) -> Iterator[bytes]:
         return
     yield _sse(
         {
+            "prompt_version": PROMPT_VERSION,
             "provider": stream.provider,
             "model": stream.model,
             "input_tokens": stream.input_tokens,
@@ -109,7 +82,7 @@ def _sse_events(stream) -> Iterator[bytes]:
             "finish_reason": stream.finish_reason,
             "truncated": stream.truncated,
             "cache_hit": stream.cache_hit,
-            "issues": validate_estimation(stream.text),
+            "issues": validate_estimation(stream.text, output_format),
         },
         event="meta",
     )
@@ -133,8 +106,9 @@ def estimate_stream(request: EstimationRequest) -> EventSourceResponse:
     The stream is opened before the response starts, so a failure before the first
     chunk (after the provider fallback) is a normal HTTP error, not a 200.
     """
+    system, user = render_estimation_prompt(request, PROMPT_VERSION)
     try:
-        stream = stream_estimation(request.transcription)
+        stream = stream_estimation(system, user, request.output_format)
     except (AllProvidersFailedError, APIError) as exc:
         raise _http_error(exc) from exc
-    return EventSourceResponse(_sse_events(stream))
+    return EventSourceResponse(_sse_events(stream, request.output_format))
