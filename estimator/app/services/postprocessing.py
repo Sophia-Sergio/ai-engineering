@@ -6,7 +6,11 @@ keeps the format the prompt asks for and that its numbers are coherent.
 
 import re
 
+from app.schemas import OutputFormat
+
 _TASK = re.compile(r"^\s*\d+\.\s+(?P<name>.+?):\s*(?P<hours>\d+)\s*(?:horas?|h)\b", re.MULTILINE)
+# A table row whose second cell is the hours: `| Design | 40 | ...`.
+_ROW = re.compile(r"^\s*\|\s*(?P<name>[^|\n]+?)\s*\|\s*(?P<hours>\d+)\s*(?:horas?|h)?\s*\|", re.MULTILINE)
 _TOTAL = re.compile(r"Total estimado:?\s*(?P<hours>\d+)\s*(?:horas?|h)\b", re.IGNORECASE)
 _TEAM = re.compile(r"Equipo recomendado", re.IGNORECASE)
 _DURATION = re.compile(r"Duraci[oó]n estimada", re.IGNORECASE)
@@ -21,13 +25,21 @@ def _plain(text: str) -> str:
     return _MARKDOWN.sub("", text)
 
 
-def validate_estimation(text: str) -> list[str]:
+def validate_estimation(
+    text: str, output_format: OutputFormat = OutputFormat.LINE_ITEMS
+) -> list[str]:
     """Return the problems found in an estimation; an empty list means it is coherent."""
     issues: list[str] = []
     text = _plain(text)
 
-    tasks = [(m["name"].strip(), int(m["hours"])) for m in _TASK.finditer(text)]
-    if not tasks:
+    # Prose has no breakdown that can be added up: only the closing lines are checked.
+    pattern = {OutputFormat.LINE_ITEMS: _TASK, OutputFormat.PHASES_TABLE: _ROW}.get(output_format)
+    tasks = [
+        (m["name"].strip(), int(m["hours"]))
+        for m in (pattern.finditer(text) if pattern else [])
+        if not m["name"].strip().lower().startswith("total")
+    ]
+    if pattern and not tasks:
         issues.append("No se encontró el desglose de tareas con horas.")
 
     total_match = _TOTAL.search(text)

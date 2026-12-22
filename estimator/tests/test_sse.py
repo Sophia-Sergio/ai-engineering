@@ -29,8 +29,14 @@ def parse(body: str) -> list[dict]:
     return events
 
 
-def post(text="x"):
-    return client.post("/api/v1/estimate/stream", json={"transcription": text})
+def post(text="una descripción de proyecto suficientemente larga"):
+    body = {
+        "description": text,
+        "project_type": "web_saas",
+        "detail_level": "summary",
+        "output_format": "line_items",
+    }
+    return client.post("/api/v1/estimate/stream", json=body)
 
 
 def test_streams_text_chunks_then_meta(monkeypatch):
@@ -43,7 +49,7 @@ def test_streams_text_chunks_then_meta(monkeypatch):
     meta = events[-1]
     assert meta["event"] == "meta"
     assert meta["data"] | {"issues": None} == {
-        "provider": "anthropic", "model": "m-1", "input_tokens": 11, "output_tokens": 7,
+        "prompt_version": "v1", "provider": "anthropic", "model": "m-1", "input_tokens": 11, "output_tokens": 7,
         "finish_reason": "stop", "truncated": False, "cache_hit": False, "issues": None,
     }
     assert isinstance(meta["data"]["issues"], list)
@@ -101,17 +107,17 @@ def test_cache_hit_streams_whole_answer_in_one_event(monkeypatch):
     from app.services import cache, llm_service
 
     monkeypatch.setattr(settings, "cache_enabled", True)
-    monkeypatch.setattr(llm_service, "validate_estimation", lambda text: [])
+    monkeypatch.setattr(llm_service, "validate_estimation", lambda text, output_format: [])
 
     cache.get_cache.cache_clear()
     script(monkeypatch, {"anthropic": [stream_of("Total: 10 ", "horas")], "openai": []})
-    assert post("same").status_code == 200  # miss: stored once read to the end
-    events = parse(post("same").text)  # hit: the script has no more answers
+    assert post("el mismo proyecto descrito dos veces").status_code == 200  # miss: stored once read to the end
+    events = parse(post("el mismo proyecto descrito dos veces").text)  # hit: the script has no more answers
     assert events[0]["data"] == "Total: 10 horas"
     assert events[-1]["data"]["cache_hit"] is True
     assert events[-1]["data"]["output_tokens"] == 0
     cache.get_cache.cache_clear()
 
 
-def test_transcription_is_required():
-    assert client.post("/api/v1/estimate/stream", json={"transcription": ""}).status_code == 422
+def test_a_short_description_is_rejected():
+    assert post("corta").status_code == 422

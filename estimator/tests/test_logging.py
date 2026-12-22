@@ -58,7 +58,7 @@ def config(monkeypatch):
     monkeypatch.setattr(settings, "llm_provider", "anthropic")
     monkeypatch.setattr(settings, "llm_fallback_provider", "openai")
     monkeypatch.setattr(settings, "llm_timeout_retries", 1)
-    monkeypatch.setattr(llm_service, "validate_estimation", lambda text: [])
+    monkeypatch.setattr(llm_service, "validate_estimation", lambda text, output_format: [])
     monkeypatch.setattr(llm_service.time, "sleep", lambda s: None)
     yield
     structlog.reset_defaults()
@@ -84,7 +84,7 @@ def events(logs, name):
 def test_successful_call_logs_start_and_completion_with_cost(monkeypatch):
     script(monkeypatch, {"anthropic": [response()], "openai": []})
     with capture_logs() as logs:
-        generate_estimation("transcripción privada")
+        generate_estimation("sys", "transcripción privada")
     assert [e["event"] for e in logs] == ["llm_call_started", "llm_call_completed"]
     done = logs[1]
     assert done["provider"] == "anthropic"
@@ -95,18 +95,18 @@ def test_successful_call_logs_start_and_completion_with_cost(monkeypatch):
     assert done["finish_reason"] == "stop"
 
 
-def test_the_transcription_text_is_never_logged(monkeypatch):
+def test_the_prompt_text_is_never_logged(monkeypatch):
     script(monkeypatch, {"anthropic": [response()], "openai": []})
     with capture_logs() as logs:
-        generate_estimation("texto-secreto-del-cliente")
+        generate_estimation("sys", "texto-secreto-del-cliente")
     assert "texto-secreto-del-cliente" not in json.dumps(logs, default=str)
-    assert logs[0]["transcription_chars"] == len("texto-secreto-del-cliente")
+    assert logs[0]["prompt_chars"] == len("sys") + len("texto-secreto-del-cliente")
 
 
 def test_rate_limit_logs_rotation_and_marks_fallback_used(monkeypatch):
     script(monkeypatch, {"anthropic": [err(litellm.RateLimitError)], "openai": [response()]})
     with capture_logs() as logs:
-        generate_estimation("x")
+        generate_estimation("sys", "x")
     failed = events(logs, "llm_call_failed")[0]
     assert (failed["error_type"], failed["action"], failed["next_provider"]) == (
         "RateLimitError", "rotate", "openai",
@@ -118,7 +118,7 @@ def test_rate_limit_logs_rotation_and_marks_fallback_used(monkeypatch):
 def test_timeout_logs_a_retry_with_the_wait(monkeypatch):
     script(monkeypatch, {"anthropic": [err(litellm.Timeout), response()], "openai": []})
     with capture_logs() as logs:
-        generate_estimation("x")
+        generate_estimation("sys", "x")
     failed = events(logs, "llm_call_failed")[0]
     assert (failed["action"], failed["attempt"], failed["wait_s"]) == ("retry", 1, 1.0)
 
@@ -126,7 +126,7 @@ def test_timeout_logs_a_retry_with_the_wait(monkeypatch):
 def test_auth_error_is_logged_as_raise(monkeypatch):
     script(monkeypatch, {"anthropic": [err(litellm.AuthenticationError)], "openai": []})
     with capture_logs() as logs, pytest.raises(litellm.AuthenticationError):
-        generate_estimation("x")
+        generate_estimation("sys", "x")
     failed = events(logs, "llm_call_failed")[0]
     assert (failed["action"], failed["log_level"]) == ("raise", "error")
 
@@ -137,7 +137,7 @@ def test_all_providers_failing_is_logged(monkeypatch):
         {"anthropic": [err(litellm.RateLimitError)], "openai": [err(litellm.InternalServerError)]},
     )
     with capture_logs() as logs, pytest.raises(llm_service.AllProvidersFailedError):
-        generate_estimation("x")
+        generate_estimation("sys", "x")
     assert [e["action"] for e in events(logs, "llm_call_failed")] == ["rotate", "give_up"]
     assert events(logs, "all_providers_failed")[0]["error_types"] == [
         "RateLimitError", "InternalServerError",
@@ -147,7 +147,7 @@ def test_all_providers_failing_is_logged(monkeypatch):
 def test_stream_logs_completion_when_read_to_the_end(monkeypatch):
     script(monkeypatch, {"anthropic": [stream_of("a", "b")], "openai": []})
     with capture_logs() as logs:
-        stream = stream_estimation("x")
+        stream = stream_estimation("sys", "x")
         assert not events(logs, "llm_call_completed")  # nothing until the end
         "".join(stream)
     done = events(logs, "llm_call_completed")[0]
@@ -161,9 +161,9 @@ def test_cache_hit_miss_store_and_skip_are_logged(monkeypatch):
     get_cache.cache_clear()
     script(monkeypatch, {"anthropic": [response(), response(finish="length")], "openai": []})
     with capture_logs() as logs:
-        generate_estimation("uno")  # miss, stored
-        generate_estimation("uno")  # hit
-        generate_estimation("dos")  # miss, truncated: skipped
+        generate_estimation("sys", "uno")  # miss, stored
+        generate_estimation("sys", "uno")  # hit
+        generate_estimation("sys", "dos")  # miss, truncated: skipped
     assert [e["hit"] for e in events(logs, "cache_lookup")] == [False, True, False]
     assert len(events(logs, "cache_stored")) == 1
     assert events(logs, "cache_skipped")[0]["reason"] == "truncated"
@@ -191,7 +191,8 @@ def test_request_id_reaches_the_logs_of_the_endpoint(monkeypatch, capsys):
     configure_logging(env="production", level="INFO")
     script(monkeypatch, {"anthropic": [response()], "openai": []})
     TestClient(app).post(
-        "/api/v1/estimate", json={"transcription": "x"}, headers={"x-request-id": "req-42"}
+        "/api/v1/estimate", json={"description": "una descripción suficientemente larga", "project_type": "web_saas",
+                                 "detail_level": "summary", "output_format": "line_items"}, headers={"x-request-id": "req-42"}
     )
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
     assert {e["request_id"] for e in lines} == {"req-42"}

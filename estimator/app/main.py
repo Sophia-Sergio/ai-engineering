@@ -16,9 +16,9 @@ _VALID_REQUEST_ID = re.compile(r"^[\w.-]{1,64}$")
 app = FastAPI(
     title="Estimador CAG",
     description=(
-        "Genera estimaciones de proyectos de software a partir de la "
-        "transcripción de una reunión. Usa arquitectura CAG: los ejemplos "
-        "de estimaciones previas viajan en el prompt de cada llamada al LLM."
+        "Genera estimaciones de proyectos de software a partir de parámetros "
+        "tipados. El prompt vive en plantillas versionadas y, con arquitectura "
+        "CAG, incluye estimaciones previas en cada llamada al LLM."
     ),
     version="0.1.0",
 )

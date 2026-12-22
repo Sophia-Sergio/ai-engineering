@@ -56,7 +56,7 @@ def script(monkeypatch, behaviours):
 
 def test_stream_yields_text_and_records_usage(monkeypatch):
     script(monkeypatch, {"anthropic": [stream_of("Hola", " mundo")], "openai": []})
-    stream = stream_estimation("x")
+    stream = stream_estimation("sys", "x")
     assert (stream.provider, stream.model) == ("anthropic", "m-1")
     assert "".join(stream) == "Hola mundo"
     assert (stream.input_tokens, stream.output_tokens) == (11, 7)
@@ -65,7 +65,7 @@ def test_stream_yields_text_and_records_usage(monkeypatch):
 
 def test_stream_flags_truncation(monkeypatch):
     script(monkeypatch, {"anthropic": [stream_of("corta", finish="length")], "openai": []})
-    stream = stream_estimation("x")
+    stream = stream_estimation("sys", "x")
     list(stream)
     assert stream.truncated
 
@@ -75,7 +75,7 @@ def test_error_before_first_chunk_rotates_to_fallback(monkeypatch):
         monkeypatch,
         {"anthropic": [err(litellm.RateLimitError)], "openai": [stream_of("ok")]},
     )
-    stream = stream_estimation("x")
+    stream = stream_estimation("sys", "x")
     assert stream.provider == "openai"
     assert "".join(stream) == "ok"
     assert calls == [("anthropic", True), ("openai", True)]
@@ -84,7 +84,7 @@ def test_error_before_first_chunk_rotates_to_fallback(monkeypatch):
 def test_auth_error_is_not_rotated(monkeypatch):
     calls = script(monkeypatch, {"anthropic": [err(litellm.AuthenticationError)], "openai": []})
     with pytest.raises(litellm.AuthenticationError):
-        stream_estimation("x")
+        stream_estimation("sys", "x")
     assert len(calls) == 1
 
 
@@ -94,4 +94,4 @@ def test_all_providers_failing(monkeypatch):
         {"anthropic": [err(litellm.InternalServerError)], "openai": [err(litellm.RateLimitError)]},
     )
     with pytest.raises(AllProvidersFailedError):
-        stream_estimation("x")
+        stream_estimation("sys", "x")

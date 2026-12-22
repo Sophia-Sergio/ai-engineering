@@ -1,4 +1,4 @@
-"""LLM call for the CAG architecture: static examples travel in every prompt."""
+"""LLM call for the CAG architecture. The messages come rendered from app.prompts."""
 
 import itertools
 import time
@@ -10,8 +10,7 @@ import litellm
 import structlog
 
 from app.config import settings
-from app.context.examples import ESTIMATION_EXAMPLES
-from app.context.preprocessing import prepare_example
+from app.schemas import OutputFormat
 from app.services.cache import cache_key, get_cache, safe_get, safe_set
 from app.services.postprocessing import validate_estimation
 
@@ -30,30 +29,6 @@ SERVER_ERRORS = (
     litellm.APIConnectionError,
 )
 
-SYSTEM_INSTRUCTIONS = """\
-Eres un estimador de software experto. Tu trabajo es generar estimaciones \
-para proyectos de software a partir de la transcripción de una reunión con \
-un cliente.
-
-Usa como referencia las estimaciones previas que aparecen más abajo: \
-mantén su formato (desglose de tareas con horas, total, equipo recomendado y \
-duración estimada) y calibra las horas con proyectos de alcance similar. \
-Sigue las reglas que aparecen junto a la transcripción.
-"""
-
-# Specific rules go next to the transcription (end of the context), where the
-# model pays the most attention, instead of in the system prompt.
-RULES = """\
-Reglas:
-- Responde en el mismo idioma que la transcripción.
-- Si falta información importante, indica tus supuestos de forma explícita.
-- Usa exactamente este formato, igual que en las estimaciones de referencia: \
-tareas numeradas como `1. Nombre: N horas`, y después tres líneas \
-`**Total estimado: N horas**`, `**Equipo recomendado: ...**` y \
-`**Duración estimada: ...**`. El total debe ser la suma de las tareas.
-"""
-
-
 @dataclass
 class EstimationResult:
     estimation: str
@@ -66,26 +41,8 @@ class EstimationResult:
     cache_hit: bool = False
 
 
-def prepared_examples() -> list[dict]:
-    """The static CAG examples after preprocessing, as they reach the prompt."""
-    return [prepare_example(ex) for ex in ESTIMATION_EXAMPLES]
-
-
-def build_system_prompt() -> str:
-    """System instructions plus the cleaned static examples (the CAG context)."""
-    prepared = prepared_examples()
-    examples = "\n\n".join(
-        f"### Ejemplo {i}\n\n"
-        f"**Resumen de la reunión:**\n{ex['meeting_summary']}\n\n"
-        f"**Estimación:**\n{ex['estimation']}"
-        for i, ex in enumerate(prepared, start=1)
-    )
-    return f"{SYSTEM_INSTRUCTIONS}\n## Estimaciones previas de referencia\n\n{examples}"
-
-
-def build_user_message(transcription: str) -> str:
-    """Rules followed by the meeting transcription (the last thing the model reads)."""
-    return f"{RULES}\n## Transcripción de la reunión\n\n{transcription}"
+def _messages(system: str, user: str) -> list[dict]:
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
 class AllProvidersFailedError(Exception):
@@ -141,14 +98,16 @@ def _log_completed(
     )
 
 
-def _call_provider(provider: str, transcription: str) -> EstimationResult:
+def _call_provider(
+    provider: str, system: str, user: str, output_format: OutputFormat
+) -> EstimationResult:
     """One attempt against one provider (no retries: the policy lives above)."""
     logger.info(
         "llm_call_started",
         provider=provider,
         model=settings.llm_model_for(provider),
         stream=False,
-        transcription_chars=len(transcription),
+        prompt_chars=len(system) + len(user),
     )
     started = time.perf_counter()
     response = litellm.completion(
@@ -157,10 +116,7 @@ def _call_provider(provider: str, transcription: str) -> EstimationResult:
         max_tokens=MAX_TOKENS,
         timeout=settings.llm_timeout_seconds,
         num_retries=0,
-        messages=[
-            {"role": "system", "content": build_system_prompt()},
-            {"role": "user", "content": build_user_message(transcription)},
-        ],
+        messages=_messages(system, user),
     )
     text = response.choices[0].message.content or ""
     result = EstimationResult(
@@ -169,7 +125,7 @@ def _call_provider(provider: str, transcription: str) -> EstimationResult:
         provider=provider,
         input_tokens=response.usage.prompt_tokens,
         output_tokens=response.usage.completion_tokens,
-        issues=validate_estimation(text),
+        issues=validate_estimation(text, output_format),
         finish_reason=response.choices[0].finish_reason,
     )
     _log_completed(
@@ -253,16 +209,16 @@ def _run_with_fallback(attempt: Callable[[str], T]) -> T:
     raise AllProvidersFailedError(errors)
 
 
-def _cache_lookup(transcription: str) -> tuple[str, dict | None]:
-    """The cache key for this transcription and what is stored under it, if anything.
+def _cache_lookup(system: str, user: str) -> tuple[str, dict | None]:
+    """The cache key for these messages and what is stored under it, if anything.
 
     The key uses the primary provider's model: a cached answer is reused even if it
     was originally produced by the fallback provider.
     """
     key = cache_key(
-        transcription,
+        user,
         settings.llm_model_for(settings.llm_provider),
-        build_system_prompt(),
+        system,
     )
     cached = safe_get(get_cache(), key)
     if settings.cache_enabled:
@@ -312,14 +268,16 @@ def _log_cache_hit(cached: dict, started: float, stream: bool) -> None:
     )
 
 
-def generate_estimation(transcription: str) -> EstimationResult:
+def generate_estimation(
+    system: str, user: str, output_format: OutputFormat = OutputFormat.LINE_ITEMS
+) -> EstimationResult:
     """Return the cached estimation if there is one, otherwise ask the LLM.
 
     The LLM call goes to the primary provider, rotating to the fallback one when
     it makes sense. A cache hit costs no tokens.
     """
     started = time.perf_counter()
-    key, cached = _cache_lookup(transcription)
+    key, cached = _cache_lookup(system, user)
     if cached:
         _log_cache_hit(cached, started, stream=False)
         return EstimationResult(
@@ -330,7 +288,9 @@ def generate_estimation(transcription: str) -> EstimationResult:
             output_tokens=0,
             cache_hit=True,
         )
-    result = _run_with_fallback(lambda provider: _call_provider(provider, transcription))
+    result = _run_with_fallback(
+        lambda provider: _call_provider(provider, system, user, output_format)
+    )
     _store_if_cacheable(
         key, result.estimation, result.provider, result.model, result.issues, result.finish_reason
     )
@@ -414,7 +374,7 @@ class CachedStream:
         yield self.text
 
 
-def _open_stream(provider: str, transcription: str) -> EstimationStream:
+def _open_stream(provider: str, system: str, user: str) -> EstimationStream:
     """Open a streaming call and wait for its first chunk, so connection, auth and
     rate limit errors surface here, where the fallback policy can still react."""
     logger.info(
@@ -422,7 +382,7 @@ def _open_stream(provider: str, transcription: str) -> EstimationStream:
         provider=provider,
         model=settings.llm_model_for(provider),
         stream=True,
-        transcription_chars=len(transcription),
+        prompt_chars=len(system) + len(user),
     )
     started = time.perf_counter()
     response = litellm.completion(
@@ -433,10 +393,7 @@ def _open_stream(provider: str, transcription: str) -> EstimationStream:
         num_retries=0,
         stream=True,
         stream_options={"include_usage": True},
-        messages=[
-            {"role": "system", "content": build_system_prompt()},
-            {"role": "user", "content": build_user_message(transcription)},
-        ],
+        messages=_messages(system, user),
     )
     chunks = iter(response)
     first = next(chunks)
@@ -445,7 +402,9 @@ def _open_stream(provider: str, transcription: str) -> EstimationStream:
     )
 
 
-def stream_estimation(transcription: str) -> EstimationStream:
+def stream_estimation(
+    system: str, user: str, output_format: OutputFormat = OutputFormat.LINE_ITEMS
+) -> EstimationStream:
     """Like generate_estimation, but returns a stream of text chunks.
 
     The fallback policy only applies until the first chunk arrives. Once text
@@ -454,17 +413,17 @@ def stream_estimation(transcription: str) -> EstimationStream:
     stored once the stream has been read to the end.
     """
     started = time.perf_counter()
-    key, cached = _cache_lookup(transcription)
+    key, cached = _cache_lookup(system, user)
     if cached:
         _log_cache_hit(cached, started, stream=True)
         return CachedStream(cached)
 
-    stream = _run_with_fallback(lambda provider: _open_stream(provider, transcription))
+    stream = _run_with_fallback(lambda provider: _open_stream(provider, system, user))
 
     def store_when_complete(done: EstimationStream) -> None:
         _store_if_cacheable(
             key, done.text, done.provider, done.model,
-            validate_estimation(done.text), done.finish_reason,
+            validate_estimation(done.text, output_format), done.finish_reason,
         )
 
     stream.on_complete = store_when_complete

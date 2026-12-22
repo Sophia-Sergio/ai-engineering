@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     cache_ttl_seconds: int = 86400  # 24 hours
     redis_url: str | None = None
 
+    # Where the Streamlit form finds the estimation service.
+    api_url: str = "http://localhost:8000"
+
     def llm_model_for(self, provider: str) -> str:
         """Model string in LiteLLM format: '<provider>/<model>'."""
         model = {"openai": self.openai_model, "anthropic": self.anthropic_model}

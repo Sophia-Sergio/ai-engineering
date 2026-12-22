@@ -9,19 +9,43 @@ cp .env.example .env   # add your API keys
 uv run fastapi dev app/main.py
 ```
 
-## Chat interface (Streamlit)
+## Form interface (Streamlit)
+
+Run the API and, in a second terminal, the form:
 
 ```bash
+uv run fastapi dev app/main.py
 uv run streamlit run streamlit_app.py
 ```
 
-Paste a meeting transcription in the chat and the estimation is streamed as it is
-generated. It uses the same service, system prompt and CAG examples as the API
-endpoint. The sidebar shows the active system prompt, the static CAG examples and
-the metrics of the last call (model, input and output tokens, response time).
+The form sends a typed request (description, project type, detail level, output format) to
+`POST /api/v1/estimate`. Set `API_URL` if the API is not on `http://localhost:8000`.
 
-Start it from the folder that contains `.env`: API keys are read from there and are
-never in the code.
+## Request and response
+
+```bash
+curl -X POST localhost:8000/api/v1/estimate -H 'content-type: application/json' -d '{
+  "description": "Mobile app with login, chat and push notifications.",
+  "project_type": "mobile_app",
+  "detail_level": "medium",
+  "output_format": "phases_table"
+}'
+```
+
+- `description`: 20 to 2000 characters.
+- `project_type`: `mobile_app`, `web_saas`, `internal_tool`, `data_pipeline`.
+- `detail_level`: `summary`, `medium`, `detailed`.
+- `output_format`: `phases_table`, `line_items`, `narrative`.
+
+The answer has `text` and `prompt_version`, plus `model`, `provider`, tokens, `cache_hit`,
+`truncated` and `issues`.
+
+## Prompts
+
+The prompt lives in `app/prompts/estimation/v1/` (`system.j2`, `user.j2`, `examples.j2`) and
+`app/prompts/loader.py` renders it. To change the prompt, add a `v2/` folder next to `v1/`
+instead of editing a version already in use. The reference estimations come from
+`app/context/examples.py`, cleaned by the preprocessing layer.
 
 ## Streaming endpoint (SSE)
 
@@ -30,7 +54,8 @@ Server-Sent Events, for clients other than Streamlit:
 
 ```bash
 curl -N -X POST localhost:8000/api/v1/estimate/stream \
-  -H 'content-type: application/json' -d '{"transcription": "..."}'
+  -H 'content-type: application/json' -d '{"description": "...", "project_type": "web_saas",
+       "detail_level": "medium", "output_format": "line_items"}'
 ```
 
 - Unnamed events carry a text chunk (`data` is a JSON string).
@@ -44,8 +69,8 @@ curl -N -X POST localhost:8000/api/v1/estimate/stream \
 ## Response cache
 
 Identical requests are answered from an exact-match cache instead of calling the LLM again.
-The key is a hash of the transcription, the model and the system prompt (which contains
-the CAG examples), so changing the examples invalidates old entries. Entries expire after
+The key is a hash of the user message, the model and the system prompt (which contains the
+parameters and the CAG examples), so changing a template or an example invalidates old entries. Entries expire after
 24 hours. Truncated answers and answers with validation issues are never stored.
 
 - Without configuration the cache lives in memory (one process, lost on restart).
@@ -53,7 +78,7 @@ the CAG examples), so changing the examples invalidates old entries. Entries exp
   and restarts. If Redis is down, requests still work and are simply not cached.
 - `CACHE_ENABLED=false` turns it off; `CACHE_TTL_SECONDS` changes the expiry.
 
-The API response has a `cache_hit` field, and the chat sidebar shows hit or miss.
+The API response has a `cache_hit` field, and the form's sidebar shows hit or miss.
 
 ## Logging
 
@@ -67,7 +92,7 @@ all its logs and returned in the `X-Request-ID` response header. Events per LLM 
 action taken: retry, rotate, raise or give_up), `all_providers_failed`, plus `cache_lookup`,
 `cache_stored`, `cache_skipped` and `request_completed`.
 
-The transcription text is never logged, only its length.
+The prompt text is never logged, only its length.
 
 ## Tests
 
