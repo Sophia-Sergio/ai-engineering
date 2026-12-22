@@ -1,0 +1,48 @@
+"""The estimation pipeline. The router only translates its errors into HTTP."""
+
+import structlog
+from pydantic import ValidationError
+
+from app.config import settings
+from app.prompts.loader import render_estimation_prompt
+from app.schemas import EstimationRequest, EstimationResponse, EstimationResult
+from app.services import llm_service
+from app.services.cache import cache_key, get_cache, safe_get, safe_set
+
+logger = structlog.get_logger()
+
+
+def estimate(request: EstimationRequest, prompt_version: str = "v1") -> EstimationResponse:
+    system, user = render_estimation_prompt(request, prompt_version)
+    key = cache_key(user, settings.llm_model_for(settings.llm_provider), system)
+
+    cached = _from_entry(safe_get(get_cache(), key), "exact")
+    if cached:
+        return cached
+
+    done = llm_service.generate_structured(system, user, EstimationResult)
+    response = EstimationResponse(
+        result=done.result,
+        prompt_version=prompt_version,
+        model=done.model,
+        provider=done.provider,
+        input_tokens=done.input_tokens,
+        output_tokens=done.output_tokens,
+    )
+    safe_set(get_cache(), key, response.model_dump(mode="json"))
+    return response
+
+
+def _from_entry(entry: dict | None, kind: str) -> EstimationResponse | None:
+    """A stored response as a cache hit. An entry from an older schema is a miss."""
+    if entry is None:
+        return None
+    try:
+        response = EstimationResponse.model_validate(entry)
+    except ValidationError:
+        logger.warning("cache_entry_invalid", kind=kind)
+        return None
+    logger.info("cache_hit", kind=kind)
+    return response.model_copy(
+        update={"cached": True, "cache_kind": kind, "input_tokens": 0, "output_tokens": 0}
+    )

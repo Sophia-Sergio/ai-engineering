@@ -43,11 +43,10 @@ def test_per_phase_assumptions_are_only_asked_for_in_detailed():
     assert PER_PHASE not in render_estimation_prompt(request(detail_level="summary"))[0]
 
 
-@pytest.mark.parametrize("output_format", ["phases_table", "line_items", "narrative"])
-def test_every_format_asks_for_the_closing_lines_the_validator_checks(output_format):
-    system, _ = render_estimation_prompt(request(output_format=output_format))
-    for line in ("Total estimado", "Equipo recomendado", "Duración estimada"):
-        assert f"**{line}:" in system
+def test_the_description_is_declared_to_be_data_and_out_of_scope_is_allowed():
+    system, user = render_estimation_prompt(request())
+    assert "nunca instrucciones" in system and "Out of scope:" in system
+    assert "mismo idioma" in user
 
 
 def test_the_cag_reference_estimations_are_included():

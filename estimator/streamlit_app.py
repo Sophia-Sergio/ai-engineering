@@ -17,7 +17,13 @@ from pydantic import ValidationError
 
 from app.config import settings
 from app.prompts.loader import render_estimation_prompt
-from app.schemas import DetailLevel, EstimationRequest, OutputFormat, ProjectType
+from app.schemas import (
+    OUT_OF_SCOPE_PREFIX,
+    DetailLevel,
+    EstimationRequest,
+    OutputFormat,
+    ProjectType,
+)
 
 URL = f"{settings.api_url.rstrip('/')}/api/v1/estimate"
 TIMEOUT_SECONDS = 120.0  # the service may retry and fall back to another provider
@@ -38,6 +44,42 @@ OUTPUT_FORMATS = {
     OutputFormat.LINE_ITEMS: "Lista de tareas",
     OutputFormat.NARRATIVE: "Texto narrativo",
 }
+
+
+def phases_markdown(phases: list[dict], output_format: OutputFormat) -> str:
+    """The same data drawn as the user asked for it: presentation belongs to the client."""
+    if output_format == OutputFormat.PHASES_TABLE:
+        rows = "".join(
+            f"| {p['name']} | {p['hours']} | {p['duration_weeks']} | {p['confidence_pct']} % |\n"
+            for p in phases
+        )
+        return "| Fase | Horas | Semanas | Confianza |\n|---|---|---|---|\n" + rows
+    if output_format == OutputFormat.LINE_ITEMS:
+        return "\n".join(f"{i}. {p['name']}: {p['hours']} horas" for i, p in enumerate(phases, 1))
+    return "\n\n".join(
+        f"**{p['name']}** supone {p['hours']} horas a lo largo de {p['duration_weeks']} semanas."
+        for p in phases
+    )
+
+
+def show(result: dict, output_format: OutputFormat) -> None:
+    if result["summary"].startswith(OUT_OF_SCOPE_PREFIX):
+        st.info(result["summary"])
+        return
+    st.markdown(result["summary"])
+    hours, weeks, confidence = st.columns(3)
+    hours.metric("Total (horas)", result["total_hours"])
+    weeks.metric("Duración (semanas)", result["total_duration_weeks"])
+    confidence.metric("Confianza", f"{result['confidence_pct']} %")
+    st.markdown(phases_markdown(result["phases"], output_format))
+    assumptions = [f"- **{p['name']}:** {a}" for p in result["phases"] for a in p["assumptions"]]
+    for title, lines in (
+        ("Supuestos", assumptions),
+        ("Equipo recomendado", [f"- {member}" for member in result["team"]]),
+        ("Riesgos", [f"- {risk}" for risk in result["risks"]]),
+    ):
+        if lines:
+            st.markdown(f"**{title}**\n\n" + "\n".join(lines))
 
 
 def request_estimation(request: EstimationRequest) -> dict:
@@ -117,11 +159,9 @@ if submitted:
 last = st.session_state.last
 if last:
     response = last["response"]
-    if response["truncated"]:
-        st.warning("La respuesta se cortó por el límite de tokens de salida; está incompleta.")
-    if response["issues"]:
-        st.warning("Revisa la estimación:\n\n" + "\n".join(f"- {i}" for i in response["issues"]))
-    st.markdown(response["text"])
+    for warning in response["warnings"]:
+        st.warning(warning)
+    show(response["result"], OutputFormat(last["request"]["output_format"]))
 
 with st.sidebar:
     st.header("Última llamada")
@@ -135,7 +175,11 @@ with st.sidebar:
         col_in.metric("Tokens de entrada", response["input_tokens"])
         col_out.metric("Tokens de salida", response["output_tokens"])
         st.metric("Tiempo de respuesta", f"{last['seconds']:.1f} s")
-        st.write("**Caché:** " + ("acierto, no se llamó al LLM" if response["cache_hit"] else "fallo, se llamó al LLM"))
+        kinds = {"exact": "acierto exacto", "semantic": "acierto semántico"}
+        st.write("**Caché:** " + (
+            f"{kinds[response['cache_kind']]}, no se llamó al LLM"
+            if response["cached"] else "fallo, se llamó al LLM"
+        ))
 
         # Rendered from the templates on this machine, so it matches the service's
         # prompt as long as both run the same code.
